@@ -20,9 +20,11 @@
   const stagedJob = $derived(app.jobs.find((j) => j.kind === 'check' && j.tree === app.status?.staged_tree))
   const checking = $derived(stagedJob?.state === 'queued' || stagedJob?.state === 'running')
   const hasMessage = $derived(!!draft.message.trim())
-  const canCommit = $derived(checked && staged.length > 0 && hasMessage && !committing)
+  // Light mode: a commit needs no check here, only Nix files that parse; the machines validate it.
+  const light = $derived(!!app.info?.light)
+  const canCommit = $derived((checked || light) && staged.length > 0 && hasMessage && !committing)
   const commitHint = $derived(
-    !staged.length ? 'Tick the files to commit.' : !checked ? 'The staged files need a passing check.' : !hasMessage ? 'Write a commit message.' : '',
+    !staged.length ? 'Tick the files to commit.' : !checked && !light ? 'The staged files need a passing check.' : !hasMessage ? 'Write a commit message.' : '',
   )
   // Try on one machine: those the check built, from the branch their comin follows.
   $effect(() => watchDeployments())
@@ -85,7 +87,7 @@
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) return
       commitError = e instanceof Error ? e.message : String(e)
-      if (!(e instanceof ApiError && (e.status === 412 || e.status === 400))) report(e, 'Commit failed')
+      if (!(e instanceof ApiError && (e.status === 412 || e.status === 400 || e.status === 422))) report(e, 'Commit failed') // 422: a Nix file does not parse
     } finally {
       committing = false
       await refreshStatus()
@@ -117,6 +119,8 @@
       {:else if stagedJob?.state === 'failed'}
         <span class="bad"><Icon name="alert" /> The checks failed.</span>
         <button class="link" onclick={() => stagedJob && (app.inspect = { kind: 'job', id: stagedJob.id })}>Show the log</button>
+      {:else if light}
+        <span class="muted">Light mode: not checked here. Each machine builds it before it switches; Deployments shows how it went.</span>
       {:else}
         <span class="warn">Not checked yet: run the checks before committing.</span>
       {/if}
@@ -130,7 +134,7 @@
     </div>
     {#if commitHint && files.length}<p class="muted small hint">{commitHint}</p>{/if}
     {#if commitError}<p class="error small" role="alert">{commitError}</p>{/if}
-    {#if staged.length && hasMessage && !checked && !checking && !committing}
+    {#if staged.length && hasMessage && !checked && !checking && !committing && (!light || commitError)}
       <button class="link unchecked" onclick={() => commit(true)}>Commit without checks…</button>
     {/if}
     {#if checked && somethingToTry && tryOn}

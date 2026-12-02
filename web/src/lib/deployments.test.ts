@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Commit, DeployOverview, MachineDeployment } from './api'
-import { driftDetail, excerpt, forgetQuestion, installCommand, onSharedToken, localOnly, pollInterval, progress, rollbackOf, rollingOut, rollout, silenceDetail, sortRank, stateDetail, stateLabel, tileOf, trialOf, tryTargets, urlLine } from './deployments'
+import { driftDetail, excerpt, failedStep, forgetQuestion, installCommand, onSharedToken, localOnly, pollInterval, progress, rollbackOf, rollingOut, rollout, silenceDetail, sortRank, stateDetail, stateLabel, tileOf, trialOf, tryTargets, urlLine } from './deployments'
 
 const commit = (sha: string, subject = sha): Commit => ({ sha, short: sha.slice(0, 7), author: 'Pablo', email: 'p@x', date: '2026-11-19T10:00:00Z', subject })
 const m = (host: string, extra: Partial<MachineDeployment> = {}): MachineDeployment => ({ host, state: 'current', branch: 'main', main: 'main', testing: `testing-${host}`, behind: 0, reports: [], silent: false, silentAfter: 2, heartbeats: true, ...extra })
@@ -49,11 +49,15 @@ describe('deployments', () => {
   })
 
   it('words each state', () => {
-    expect(ov.machines.map(stateLabel)).toEqual(['Up to date', '1 behind', 'Up to date', '3 behind', 'Build failed', 'Not reporting'])
+    expect(ov.machines.map(stateLabel)).toEqual(['Up to date', 'Pending, 1 behind', 'Up to date', 'Pending, 3 behind', 'Build failed', 'Not reporting'])
     expect(stateLabel(m('box', { state: 'never', lastSeen: '2026-11-19T11:59:00Z' }))).toBe('No deployment yet')
-    expect(stateDetail(ov.machines[1])).toBe('1 commit behind main; comin should pick it up within minutes.')
+    expect(stateDetail(ov.machines[1])).toBe('1 commit behind main; comin should pick it up within minutes, or once the machine is back on, and builds before it switches.')
     expect(stateDetail(ov.machines[2])).toBe('Runs the last commit of testing-pi.')
     expect(stateDetail(ov.machines[4])).toBe('comin could not build c3.')
+    // comin could not evaluate it: the report script asks comin status (light mode's typos past parsing).
+    const evalFailed = m('pi', { state: 'failed', failure: { at: '', commit: 'c4c4c4c4', phase: 'eval', status: 'failed' } })
+    expect([stateLabel(evalFailed), stateDetail(evalFailed), failedStep(evalFailed.failure?.phase)]).toEqual(['Evaluation failed', 'comin could not evaluate c4c4c4c.', 'Evaluation'])
+    expect([failedStep('build'), failedStep('deploy')]).toEqual(['Build', 'Switch'])
   })
 
   it('says how long a machine has been silent', () => {
@@ -140,6 +144,10 @@ describe('deployments', () => {
     expect(r.list).toBe('c5c5c5c e\nc4c4c4c d\nc3c3c3c c')
     expect(r.message).toBe('Revert the 3 commits that broke laptop\n\nThis reverts commits c5c5c5c5, c4c4c4c4, c3c3c3c3.')
     expect([r.rev, r.since]).toEqual(['c5c5c5c5', 'c2c2c2c2'])
+    // Light mode: nothing is checked here before the commit.
+    expect(rollbackOf(one, true)?.question).toBe(
+      'laptop failed to build c3c3c3c “enable foo”, the only commit since c2c2c2c, which it runs. This stages the opposite of that commit, then you commit and push it: every machine it changed gets the revert.',
+    )
     expect(rollbackOf(m('web', { commit: 'c3' }))).toBeNull()
     expect(rollbackOf(m('laptop', { state: 'failed', failure, culprits: [] }))).toBeNull()
   })

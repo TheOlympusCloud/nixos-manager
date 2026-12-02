@@ -6,7 +6,7 @@
   import FailureActions from '../components/deployments/FailureActions.svelte'
   import Rollout from '../components/deployments/Rollout.svelte'
   import { api, type MachineDeployment } from '../lib/api'
-  import { excerpt, forgetQuestion, rollingOut, short, sortRank, tileOf } from '../lib/deployments'
+  import { excerpt, failedStep, forgetQuestion, rollingOut, short, sortRank, tileOf } from '../lib/deployments'
   import { deploys, loadDeployments, watchDeployments } from '../lib/deployments.svelte'
   import { link, machineLink } from '../lib/router.svelte'
   import { app } from '../lib/state.svelte'
@@ -127,9 +127,9 @@
                   <tr class="err-row">
                     <td></td>
                     <td colspan="6">
-                      <div class="err-box" data-tone="err" use:frame={{ title: `${m.failure.phase === 'build' ? 'Build' : 'Switch'} of ${short(m.failure.commit)} failed ${ago(m.failure.at)}` }}>
-                        <span class="err-title sr-only">{m.failure.phase === 'build' ? 'Build' : 'Switch'} of <span class="mono">{short(m.failure.commit)}</span> failed {ago(m.failure.at)}</span>
-                        <pre>{excerpt(m.failure.error) || 'comin gave no error message'}</pre>
+                      <div class="err-box" data-tone="err" use:frame={{ title: `${failedStep(m.failure.phase)} of ${short(m.failure.commit)} failed ${ago(m.failure.at)}` }}>
+                        <span class="err-title sr-only">{failedStep(m.failure.phase)} of <span class="mono">{short(m.failure.commit)}</span> failed {ago(m.failure.at)}</span>
+                        <pre>{excerpt(m.failure.error, 12, 1500) || 'comin gave no error message'}</pre>
                         <FailureActions {m} />
                       </div>
                     </td>
@@ -228,6 +228,8 @@
     margin-bottom: var(--lh);
   }
   .err-box pre {
+    max-height: calc(var(--lh) * 12);
+    overflow: auto;
     color: var(--fg);
     white-space: pre-wrap;
     overflow-wrap: anywhere;

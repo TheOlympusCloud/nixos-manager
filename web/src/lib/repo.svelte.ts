@@ -1,4 +1,5 @@
 // Repository actions shared by the top bar, History, the command palette and Changes.
+import LightPush, { lightPush } from '../components/LightPush.svelte'
 import PushImpact from '../components/PushImpact.svelte'
 import { ApiError, api, type MachineDeployment } from './api'
 import { rollbackOf } from './deployments'
@@ -25,22 +26,29 @@ export async function pullOrPush(kind: 'pull' | 'push') {
   const why = noRemote()
   if (why) return toast(why, 'info', kind === 'pull' ? 'Cannot pull' : 'Cannot push', { label: 'Open Settings', run: () => go('#/settings') })
   const st = app.status
+  const light = !!app.info?.light
+  let full = false // light mode, but this push checked here
   // A push deploys: first show what it changes on each machine, unless it has nothing new to send.
+  // In light mode that takes evaluating the fleet here, so only when this push is checked here.
   if (kind === 'push' && !(st?.upstream && st.ahead === 0)) {
+    lightPush.full = false
     const ok = await confirmBox({
       title: `Push ${st?.branch || 'this branch'}?`,
-      message: 'The machines deploy what is pushed. Each one gets this, compared with what is pushed now.',
-      body: PushImpact,
+      message: light
+        ? 'Light mode: this server does not check it. Each machine evaluates and builds what it pulls before it switches, keeps the system it runs when that fails, and reports how it went in Deployments.'
+        : 'The machines deploy what is pushed. Each one gets this, compared with what is pushed now.',
+      body: light ? LightPush : PushImpact,
       wide: true,
       ok: 'Push',
     })
     if (!ok || repo.busy) return
+    full = light && lightPush.full
   }
   repo.busy = kind
   try {
     let out: string
     try {
-      out = await api[kind]()
+      out = kind === 'push' ? await api.push(false, full) : await api.pull()
     } catch (e) {
       // 412: the commit to push was never checked as a whole, or not against what is pushed now; the server says which.
       if (!(kind === 'push' && e instanceof ApiError && e.status === 412)) throw e
@@ -54,7 +62,8 @@ export async function pullOrPush(kind: 'pull' | 'push') {
       if (!force) return
       out = await api.push(true)
     }
-    toast(out.trim().split('\n').filter(Boolean).slice(-2).join('\n') || (kind === 'pull' ? 'Already up to date.' : 'Pushed.'), 'ok', kind === 'pull' ? 'Pulled' : 'Pushed')
+    const watch = kind === 'push' ? { label: 'Watch in Deployments', run: () => go('#/deployments') } : undefined
+    toast(out.trim().split('\n').filter(Boolean).slice(-2).join('\n') || (kind === 'pull' ? 'Already up to date.' : 'Pushed.'), 'ok', kind === 'pull' ? 'Pulled' : 'Pushed', watch)
   } catch (e) {
     if (!(e instanceof ApiError && e.status === 401)) await alertBox({ title: kind === 'pull' ? 'Pull failed' : 'Push failed', pre: message(e) })
   } finally {
@@ -209,11 +218,12 @@ export async function endTrial(m: MachineDeployment) {
 
 /** Roll a machine whose deployment failed back: revert the commits since the one it runs, start the checks, then commit and push. */
 export async function rollBack(m: MachineDeployment) {
-  const r = rollbackOf(m)
+  const light = !!app.info?.light // the machines validate the revert: no check here
+  const r = rollbackOf(m, light)
   if (!r || repo.busy) return
   if (app.status?.branch !== m.main)
     return alertBox({ title: 'Cannot revert here', message: `Switch to ${m.main} first: the revert goes on the branch comin deploys to ${m.host}.` })
-  const ok = await confirmBox({ title: `${r.label}?`, message: r.question, pre: r.list || undefined, ok: 'Revert and check', wide: !!r.list })
+  const ok = await confirmBox({ title: `${r.label}?`, message: r.question, pre: r.list || undefined, ok: light ? 'Revert' : 'Revert and check', wide: !!r.list })
   if (!ok || repo.busy) return
   repo.busy = 'revert'
   try {
@@ -222,7 +232,7 @@ export async function rollBack(m: MachineDeployment) {
     await refresh()
     draft.pushTree = app.status?.staged_tree ?? ''
     go('#/changes')
-    void checkStaged()
+    if (!light) void checkStaged()
   } catch (e) {
     if (e instanceof ApiError && e.status === 409 && !/pull first/.test(e.message)) await alertBox({ title: 'Cannot revert', ...conflictText(e.message, 'revert') })
     else if (e instanceof ApiError && e.status === 409) await alertBox({ title: 'Cannot revert', message: sentence(e.message) })

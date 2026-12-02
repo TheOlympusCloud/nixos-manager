@@ -3,8 +3,10 @@
   import Icon from '../components/Icon.svelte'
   import NotificationsPanel from '../components/NotificationsPanel.svelte'
   import SecretsPanel from '../components/SecretsPanel.svelte'
+  import Switch from '../components/Switch.svelte'
   import TokensPanel from '../components/TokensPanel.svelte'
   import { bigText, frame } from '../lib/ascii'
+  import { api } from '../lib/api'
   import { app } from '../lib/state.svelte'
   import { applyTheme, theme } from '../lib/theme.svelte'
 
@@ -28,6 +30,22 @@
     [[mac ? '⌘' : 'Ctrl', 'S'], 'Save the open file (Code)'],
     [[mac ? '⌘' : 'Ctrl', 'Enter'], 'Commit (in the commit message)'],
   ]
+
+  // Light mode: commits and pushes are not checked here; each machine validates what it pulls.
+  let modeBusy = $state(false)
+  let modeError = $state('')
+  async function setLight(on: boolean) {
+    modeBusy = true
+    modeError = ''
+    try {
+      const r = await api.setMode(on)
+      if (app.info) app.info.light = r.light
+    } catch (e) {
+      modeError = e instanceof Error ? e.message : String(e)
+    } finally {
+      modeBusy = false
+    }
+  }
 
   const remote = $derived(app.info?.remote ?? '')
   const upstream = $derived(app.status?.upstream ?? '')
@@ -62,6 +80,27 @@
               <Icon name="info" /><span>Machines running comin deploy what is pushed to <span class="mono">main</span>; a <span class="mono">testing-&lt;machine&gt;</span> branch deploys to that machine only, for a trial: Changes → Try on pushes one.</span>
             </p>
           {/if}
+        </section>
+
+        <section class="card" aria-labelledby="set-checks" use:frame={{ title: 'Checks' }}>
+          <h2 id="set-checks" class="sr-only">Checks</h2>
+          <label class="mode">
+            <Switch checked={!!app.info?.light} busy={modeBusy} label="Light mode" onchange={setLight} />
+            <span>Light mode</span>
+          </label>
+          {#if app.info?.light}
+            <p class="muted gap">
+              This server checks and builds nothing before a commit or a push: a commit only needs its Nix files to parse, and the push webhook checks nothing. Each machine evaluates and
+              builds what comin pulls before it switches, keeps the system it runs when that fails, and reports how it went in Deployments, with what Nix said. Checks still run when
+              you start them, and the push dialog can check one push here.
+            </p>
+          {:else}
+            <p class="muted gap">
+              Full mode: a commit and a push need a passing check here, which runs <span class="mono">nix flake check</span> and builds every machine they change. Light mode skips
+              that for speed and lets each machine validate what it pulls.
+            </p>
+          {/if}
+          {#if modeError}<p class="error-text gap" role="alert">{modeError}</p>{/if}
         </section>
 
         <ForgejoPanel />
@@ -136,6 +175,11 @@
   .info {
     display: flex;
     gap: 1ch;
+  }
+  .mode {
+    display: flex;
+    gap: 2ch;
+    align-items: baseline;
   }
   .info :global(.ic) {
     color: var(--accent);

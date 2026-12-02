@@ -1,6 +1,6 @@
 <script lang="ts">
   import { frame } from '../../lib/ascii'
-  import { driftDetail, excerpt, short, silenceDetail, stateDetail } from '../../lib/deployments'
+  import { driftDetail, excerpt, failedStep, short, silenceDetail, stateDetail } from '../../lib/deployments'
   import { deployOf, deploys, watchDeployments } from '../../lib/deployments.svelte'
   import { link } from '../../lib/router.svelte'
   import { ago } from '../../lib/util'
@@ -50,11 +50,11 @@
         class="fail"
         role="alert"
         data-tone="err"
-        use:frame={{ kind: 'square', title: `${m.failure.phase === 'build' ? 'Build' : 'Switch'} of ${short(m.failure.commit)} failed ${ago(m.failure.at)}` }}>
+        use:frame={{ kind: 'square', title: `${failedStep(m.failure.phase)} of ${short(m.failure.commit)} failed ${ago(m.failure.at)}` }}>
         <div class="fail-head sr-only">
-          {m.failure.phase === 'build' ? 'Build' : 'Switch'} of <span class="mono">{short(m.failure.commit)}</span> failed {ago(m.failure.at)}
+          {failedStep(m.failure.phase)} of <span class="mono">{short(m.failure.commit)}</span> failed {ago(m.failure.at)}
         </div>
-        {#if m.failure.error}<pre>{excerpt(m.failure.error, 8, 900)}</pre>{/if}
+        {#if m.failure.error}<pre>{excerpt(m.failure.error, 60, 8000)}</pre>{/if}
         <p class="muted small">The whole log is on the machine: <span class="mono">journalctl -u comin</span></p>
         <FailureActions {m} />
       </div>
@@ -65,7 +65,7 @@
           <li>
             <span class="dot {r.status === 'failed' ? 'err' : 'ok'}" aria-hidden="true"></span>
             <span class="mono">{short(r.commit)}</span>
-            <span class="muted">{r.phase === 'build' ? `build ${r.status}` : r.status === 'done' ? 'deployed' : 'deploy failed'}</span>
+            <span class="muted">{r.phase === 'eval' ? 'evaluation failed' : r.phase === 'build' ? `build ${r.status}` : r.status === 'done' ? 'deployed' : 'deploy failed'}</span>
             <span class="spacer"></span>
             <span class="muted small">{ago(r.at)}</span>
           </li>
