@@ -4,6 +4,9 @@ import { ago } from './util'
 
 export const short = (sha?: string) => (sha ?? '').slice(0, 7)
 
+/** What a failed report failed at: comin evaluates, builds, then switches. */
+export const failedStep = (phase?: string) => (phase === 'eval' ? 'Evaluation' : phase === 'build' ? 'Build' : 'Switch')
+
 export const stateTone: Record<DeployState, 'ok' | 'warn' | 'err' | 'off'> = {
   current: 'ok',
   behind: 'warn',
@@ -37,9 +40,9 @@ export function stateLabel(m: MachineDeployment): string {
     case 'current':
       return 'Up to date'
     case 'behind':
-      return `${m.behind} behind`
+      return `Pending, ${m.behind} behind`
     case 'failed':
-      return m.failure?.phase === 'build' ? 'Build failed' : 'Deploy failed'
+      return m.failure?.phase === 'eval' ? 'Evaluation failed' : m.failure?.phase === 'build' ? 'Build failed' : 'Deploy failed'
     case 'unknown':
       return 'Unknown commit'
     case 'never':
@@ -54,9 +57,9 @@ export function stateDetail(m: MachineDeployment): string {
     case 'current':
       return `Runs the last commit of ${m.branch}.`
     case 'behind':
-      return `${c(m.behind)} behind ${m.branch}; comin should pick ${m.behind === 1 ? 'it' : 'them'} up within minutes.`
+      return `${c(m.behind)} behind ${m.branch}; comin should pick ${m.behind === 1 ? 'it' : 'them'} up within minutes, or once the machine is back on, and builds before it switches.`
     case 'failed':
-      return m.failure?.phase === 'build' ? `comin could not build ${short(m.failure?.commit)}.` : `comin could not switch to ${short(m.failure?.commit)}.`
+      return `comin could not ${failVerb(m.failure?.phase)} ${short(m.failure?.commit)}.`
     case 'unknown':
       return `Runs ${short(m.commit)}, which is not on ${m.branch} in this working copy: pull, or it ran a branch that is gone.`
     case 'never':
@@ -159,24 +162,29 @@ export function tryTargets(ov: DeployOverview | null, branch: string, built: str
 export type Rollback = { label: string; question: string; list: string; message: string; rev: string; since: string }
 
 /** Rolling a failed machine back: reverting the commits since the one it runs (one change), with the words for it. */
-export function rollbackOf(m: MachineDeployment): Rollback | null {
+/** The verb for what failed: comin could not … the commit. */
+const failVerb = (phase?: string) => (phase === 'eval' ? 'evaluate' : phase === 'build' ? 'build' : 'switch to')
+
+/** light: light mode, where the revert is not checked here before it is committed. */
+export function rollbackOf(m: MachineDeployment, light = false): Rollback | null {
   const cs = m.culprits ?? []
   if (!cs.length || !m.commit || !m.failure) return null
   const [newest] = cs
-  const did = m.failure.phase === 'build' ? 'build' : 'switch to'
+  const did = failVerb(m.failure.phase)
+  const checks = light ? '' : ' runs the checks, and'
   const base = { rev: newest.sha, since: m.commit }
   if (cs.length === 1)
     return {
       ...base,
       label: `Revert the commit that broke ${m.host}`,
-      question: `${m.host} failed to ${did} ${short(newest.sha)} “${newest.subject}”, the only commit since ${short(m.commit)}, which it runs. This stages the opposite of that commit, runs the checks, and then you commit and push it: every machine it changed gets the revert.`,
+      question: `${m.host} failed to ${did} ${short(newest.sha)} “${newest.subject}”, the only commit since ${short(m.commit)}, which it runs. This stages the opposite of that commit,${checks} then you commit and push it: every machine it changed gets the revert.`,
       list: '',
       message: `Revert "${newest.subject}"\n\nThis reverts commit ${newest.sha}.`,
     }
   return {
     ...base,
     label: `Revert the ${cs.length} commits since ${m.host} last deployed`,
-    question: `${m.host} failed to ${did} ${short(newest.sha)} after ${cs.length} commits since ${short(m.commit)}, which it runs. Any of them may have broken it, so this stages the opposite of all ${cs.length} as one change, runs the checks, and then you commit and push it. To keep some, revert only the one at fault from History instead.`,
+    question: `${m.host} failed to ${did} ${short(newest.sha)} after ${cs.length} commits since ${short(m.commit)}, which it runs. Any of them may have broken it, so this stages the opposite of all ${cs.length} as one change,${checks} then you commit and push it. To keep some, revert only the one at fault from History instead.`,
     list: cs.map((c) => `${short(c.sha)} ${c.subject}`).join('\n'),
     message: `Revert the ${cs.length} commits that broke ${m.host}\n\nThis reverts commits ${cs.map((c) => c.sha).join(', ')}.`,
   }

@@ -538,7 +538,7 @@ func deployEvents(m *Model, ov DeployOverview, now time.Time) []Event {
 		}
 		hosts := []string{d.Host}
 		if f := d.Failure; d.State == "failed" && f != nil {
-			what := map[bool]string{true: "build", false: "deploy"}[f.Phase == "build"]
+			what := f.verb()
 			msg, _, _ := strings.Cut(strings.TrimSpace(f.Error), "\n")
 			msg = cmpOr(truncate(msg, 300), "comin gave no error message.")
 			if d.Commit != "" {

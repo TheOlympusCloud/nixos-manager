@@ -3,7 +3,8 @@
 import type { ConfigFormat, HomeConfig, KeyringEntry } from './apps'
 
 /** web: the repository's page on Forgejo, or '' when the remote has none. */
-export type Info = { root: string; branch: string; author: string; remote: string; web: string }
+/** light: light mode, where this server checks nothing before a commit or a push. */
+export type Info = { root: string; branch: string; author: string; remote: string; web: string; light: boolean }
 export type TreeEntry = { path: string; dir: boolean }
 export type FileData = { path: string; content: string; hash: string }
 export type Letter = '' | 'M' | 'A' | 'D' | 'R' | '?'
@@ -378,7 +379,9 @@ export const api = {
   branches: () => get<{ current: string; branches: string[] }>('/api/branches'),
   createBranch: (name: string) => post('/api/branches', { name, from: '' }),
   switchBranch: (name: string) => post('/api/switch', { name }),
-  push: (force = false) => post<{ output: string }>('/api/push', { force }).then((r) => r.output),
+  /** full: in light mode, push only a commit that passed a check here, as full mode does. */
+  push: (force = false, full = false) => post<{ output: string }>('/api/push', { force, full }).then((r) => r.output),
+  setMode: (light: boolean) => post<{ light: boolean }>('/api/mode', { light }),
   pull: () => post<{ output: string }>('/api/pull').then((r) => r.output),
 
   targets: () => get<{ targets: Target[] }>('/api/targets').then((r) => r.targets ?? []),
@@ -598,7 +601,7 @@ export type FleetDeps = { hosts: FleetDepsHost[]; rows: DepRow[] }
 // ---- deployments (what comin reports from each machine) ----
 
 /** One report: comin deployed (phase deploy: done, failed) or built (phase build: built, already built, failed) a commit. */
-export type DeployReport = { at: string; commit: string; ref?: string; phase: 'deploy' | 'build'; status: string; error?: string; generation?: string }
+export type DeployReport = { at: string; commit: string; ref?: string; phase: 'deploy' | 'build' | 'eval'; status: string; error?: string; generation?: string }
 /** never: no deployment reported; unknown: its commit is not in the working copy or not on the branch. */
 export type DeployState = 'current' | 'behind' | 'failed' | 'unknown' | 'never'
 /** What a machine last said it runs (/run/current-system), booted, and boots next (the system profile). */

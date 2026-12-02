@@ -318,6 +318,160 @@ func TestReportDeploymentScriptPassesShellcheck(t *testing.T) {
 	}
 }
 
+// stubs puts commands that print what is given on PATH: journalctl prints
+// comin's log, comin "status --json" its state. It returns the PATH to set.
+func stubs(t *testing.T, cmds map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, out := range cmds {
+		f := filepath.Join(dir, name+".out")
+		if err := os.WriteFile(f, []byte(out), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\ncat '"+f+"'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return "PATH=" + dir + ":" + os.Getenv("PATH")
+}
+
+// cominLog is comin's journal as journalctl --output=cat prints it: logrus
+// text, Nix's output as msg="logs: …" quoted Go-style. An older evaluation of
+// another commit failed first; then generation 5f1c of commit aaaa… fails to
+// build a package, which Nix follows with an error for each derivation that
+// depended on it; then generation 77d0 fails to switch, printing no error line.
+const cominLog = `time="2026-12-02T09:58:00Z" level=info msg="manager: a generation is evaluating for commit cccccccccccccccccccccccccccccccccccccccc"
+time="2026-12-02T09:58:01Z" level=info msg="logs: error: an older failure"
+time="2026-12-02T10:00:00Z" level=info msg="manager: a generation is evaluating for commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+time="2026-12-02T10:00:30Z" level=info msg="manager: the build of the generation 5f1c is submitted"
+time="2026-12-02T10:01:00Z" level=info msg="builder: build of generation 5f1c is starting"
+time="2026-12-02T10:01:00Z" level=info msg="nix: running 'nix build /nix/store/x-hello.drv^* -L --no-link'"
+time="2026-12-02T10:02:00Z" level=info msg="logs: hello> make: \"hello.c\" not found"
+time="2026-12-02T10:02:00Z" level=info msg="logs: hello> \tin src/"
+time="2026-12-02T10:02:01Z" level=info msg="logs: error: builder for '/nix/store/x-hello.drv' failed with exit code 2;"
+time="2026-12-02T10:02:01Z" level=info msg="logs:        For full logs, run 'nix log /nix/store/x-hello.drv'."
+time="2026-12-02T10:02:01Z" level=info msg="logs: error: 1 dependencies of derivation '/nix/store/y-system-path.drv' failed to build"
+time="2026-12-02T10:02:01Z" level=info msg="logs: error: 1 dependencies of derivation '/nix/store/z-nixos-system-pi-26.05.drv' failed to build"
+time="2026-12-02T10:02:02Z" level=info msg="builder: build failed for generation 5f1c, scheduling retry in 30.000000s"
+time="2026-12-02T10:10:00Z" level=info msg="deployer: deploying generation 77d0 with the submitted operation switch"
+time="2026-12-02T10:10:01Z" level=info msg="logs: activating the configuration..."
+time="2026-12-02T10:10:02Z" level=info msg="logs: warning: the following units failed: foo.service"
+`
+
+// A failure carries what Nix printed for that command, the last 40 lines
+// after the line where comin began it, then comin's own message: never an
+// older command's output, so nothing when that line is not in the log. A
+// success carries no log.
+func TestReportCarriesCominsLog(t *testing.T) {
+	srv, got, _ := fakeManager(t)
+	dir := t.TempDir()
+	tokenFile := filepath.Join(dir, "token")
+	os.WriteFile(tokenFile, []byte("nxh_secret"), 0o600)
+	script := reporter(t, srv.URL, tokenFile, filepath.Join(dir, "state"), filepath.Join(dir, "root"))
+	sha := strings.Repeat("a", 40)
+	run := func(log string, env ...string) string {
+		t.Helper()
+		cmd := exec.Command(script)
+		cmd.Env = append(append(os.Environ(), stubs(t, map[string]string{"journalctl": log})), env...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %v %s", env, err, out)
+		}
+		e, _ := (<-got).body["error"].(string)
+		return e
+	}
+	build := []string{"COMIN_PHASE=build", "COMIN_STATUS=failed", "COMIN_GIT_SHA=" + sha, "COMIN_GENERATION=5f1c", "COMIN_ERROR_MSG=command 'nix build' fails with exit status 1"}
+	want := "hello> make: \"hello.c\" not found\nhello> \tin src/\n" +
+		"error: builder for '/nix/store/x-hello.drv' failed with exit code 2;\n       For full logs, run 'nix log /nix/store/x-hello.drv'.\n" +
+		"error: 1 dependencies of derivation '/nix/store/y-system-path.drv' failed to build\n" +
+		"error: 1 dependencies of derivation '/nix/store/z-nixos-system-pi-26.05.drv' failed to build\n\ncommand 'nix build' fails with exit status 1"
+	if e := run(cominLog[:strings.Index(cominLog, "time=\"2026-12-02T10:02:02Z\"")], build...); e != want {
+		t.Fatalf("build failure:\n%s\nwant:\n%s", e, want)
+	}
+
+	if e := run(cominLog, "COMIN_STATUS=failed", "COMIN_GIT_SHA="+sha, "COMIN_GENERATION=77d0", "COMIN_ERROR_MSG=switch failed"); e != "activating the configuration...\nwarning: the following units failed: foo.service\n\nswitch failed" {
+		t.Fatalf("switch failure: %q", e)
+	}
+
+	// Only the last 40 lines; nothing without the line where comin began the command.
+	var long strings.Builder
+	long.WriteString(cominLog[:strings.Index(cominLog, "time=\"2026-12-02T10:01:00Z\" level=info msg=\"nix:")])
+	for i := range 50 {
+		fmt.Fprintf(&long, "time=\"x\" level=info msg=\"logs: hello> line %d\"\n", i)
+	}
+	if e := run(long.String(), build...); !strings.HasPrefix(e, "hello> line 10\n") || strings.Contains(e, "line 9\n") {
+		t.Fatalf("long build output: %q", e)
+	}
+	if e := run(cominLog, "COMIN_PHASE=build", "COMIN_STATUS=failed", "COMIN_GIT_SHA="+strings.Repeat("d", 40), "COMIN_GENERATION=9e9e", "COMIN_ERROR_MSG=boom"); e != "boom" {
+		t.Fatalf("no line naming the generation: %q", e)
+	}
+
+	if e := run(cominLog, "COMIN_PHASE=build", "COMIN_STATUS=built", "COMIN_GIT_SHA="+sha, "COMIN_GENERATION=5f1c"); e != "" {
+		t.Fatalf("a build that worked carries %q", e)
+	}
+}
+
+// comin runs nothing after an evaluation: "eval" asks comin status and
+// reports a failed evaluation once.
+func TestReportEvaluationFailures(t *testing.T) {
+	srv, got, _ := fakeManager(t)
+	dir := t.TempDir()
+	tokenFile := filepath.Join(dir, "token")
+	os.WriteFile(tokenFile, []byte("nxh_secret"), 0o600)
+	script := reporter(t, srv.URL, tokenFile, filepath.Join(dir, "state"), filepath.Join(dir, "root"))
+	sha := strings.Repeat("b", 40)
+	status := func(uuid, eval string) string {
+		return `{"builder":{"is_evaluating":false,"generation":{"uuid":"` + uuid + `","source":{"git":{"selected_commit_id":"` + sha +
+			`","selected_remote_name":"origin","selected_branch_name":"main"}},"eval_status":"` + eval +
+			`","eval_err":"command 'nix derivation show' fails with exit status 1","build_status":"initialized"}}}`
+	}
+	// The evaluation is named by its commit only; another commit's output comes first.
+	evalLog := `time="x" level=info msg="manager: a generation is evaluating for commit cccccccccccccccccccccccccccccccccccccccc"
+time="x" level=info msg="logs: error: an older evaluation"
+time="x" level=info msg="manager: a generation is evaluating for commit ` + sha + `"
+time="x" level=info msg="nix: running 'nix derivation show'"
+time="x" level=info msg="logs: error:"
+time="x" level=info msg="logs:        … while evaluating the attribute 'config'"
+time="x" level=info msg="logs:        error: undefined variable 'foo'"
+time="x" level=info msg="logs:        at /nix/store/x-source/hosts/pi/default.nix:5:3:"
+`
+	run := func(cmds map[string]string) {
+		t.Helper()
+		cmd := exec.Command(script, "eval")
+		cmd.Env = append(os.Environ(), stubs(t, cmds))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("eval: %v %s", err, out)
+		}
+	}
+	none := func(what string) {
+		t.Helper()
+		select {
+		case s := <-got:
+			t.Fatalf("%s: reported %+v", what, s.body)
+		default:
+		}
+	}
+
+	run(map[string]string{"comin": status("3f1c-a", "evaluating"), "journalctl": evalLog})
+	none("an evaluation under way")
+	run(map[string]string{"comin": status("3f1c-a", "failed"), "journalctl": evalLog})
+	s := <-got
+	want := map[string]any{"host": "pi", "commit": sha, "phase": "eval", "status": "failed", "ref": "origin/main", "generation": "3f1c-a",
+		"error": "error:\n       … while evaluating the attribute 'config'\n       error: undefined variable 'foo'\n       at /nix/store/x-source/hosts/pi/default.nix:5:3:\n\ncommand 'nix derivation show' fails with exit status 1"}
+	for k, v := range want {
+		if s.body[k] != v {
+			t.Errorf("%s = %#v, want %#v", k, s.body[k], v)
+		}
+	}
+	run(map[string]string{"comin": status("3f1c-a", "failed"), "journalctl": evalLog})
+	none("the same evaluation again")
+	run(map[string]string{"comin": status("77d0-b", "failed")})
+	if s := <-got; s.body["generation"] != "77d0-b" || s.body["error"] != "command 'nix derivation show' fails with exit status 1" {
+		t.Fatalf("the next failed evaluation: %+v", s.body)
+	}
+	run(map[string]string{"comin": "unknown flag: --json"}) // a comin without status --json
+	none("an older comin")
+}
+
 // The module turns reporting on with a URL and hooks both of comin's commands.
 func TestReportModuleWiresComin(t *testing.T) {
 	if os.Getenv("NIXMGR_NIX_TESTS") == "" {
@@ -336,7 +490,7 @@ func TestReportModuleWiresComin(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got["deploy"] != true || got["off"] != true || (got["build"] != true && got["build"] != "absent") || got["heartbeat"] != true ||
-		fmt.Sprint(got["silentAfter"]) != "[true true]" {
+		got["evalCheck"] != true || fmt.Sprint(got["tools"]) != "[true true]" || fmt.Sprint(got["silentAfter"]) != "[true true]" {
 		t.Fatalf("wiring: %v", got)
 	}
 	if out, err := exec.Command("nix", append(nix, "build", "--impure", "--no-link", "--file", "testdata/report-module.nix", "script")...).CombinedOutput(); err != nil {

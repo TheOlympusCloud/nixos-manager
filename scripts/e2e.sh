@@ -3,7 +3,8 @@
 # git remote standing in for Forgejo: login, starter flake, lock, check, the
 # commit gate, commit, push, edit, history, a push from elsewhere checked
 # through the webhook, a trial on one machine, the rollback of a failed
-# deployment, and an update of the inputs on a branch, merged with one click.
+# deployment, light mode (commit and push without a check, timed against the
+# checked push), and an update of the inputs on a branch, merged with one click.
 #
 # Uses the real nix and nixfmt from PATH (network needed for the flake inputs).
 # E2E_STUB_NIX=1 replaces them with stubs, for machines without Nix.
@@ -55,7 +56,12 @@ case "$*" in
 esac
 EOF
   printf '#!/bin/sh\ncat\n' > "$work/bin/nixfmt"
-  chmod +x "$work/bin/nix" "$work/bin/nixfmt"
+  cat > "$work/bin/nix-instantiate" <<'STUB'
+#!/bin/sh
+# nix-instantiate --parse -: "= ;" does not parse.
+if grep -q '= ;'; then echo "error: syntax error, unexpected ';'" >&2; exit 1; fi
+STUB
+  chmod +x "$work/bin/nix" "$work/bin/nixfmt" "$work/bin/nix-instantiate"
   nix_bin=$work/bin/nix nixfmt_bin=$work/bin/nixfmt
 fi
 
@@ -194,6 +200,9 @@ new=$(api GET "/api/file?path=$file" | python3 -c 'import sys, json; print(json.
 [ "$(code PUT /api/file -d "{\"path\":\"$file\",\"content\":\"{ }\",\"base_hash\":\"$hash\"}")" = 409 ] || fail "stale save not refused"
 api GET "/api/diff?staged=false&path=$file" | json '["diff"]' | grep -q '+  time.timeZone' || fail "diff"
 api POST /api/stage -d "{\"paths\":[\"$file\"]}" > /dev/null
+# seconds <start> prints the seconds since $EPOCHREALTIME was start.
+seconds() { python3 -c "import sys; print(f'{float(sys.argv[2]) - float(sys.argv[1]):.1f}')" "$1" "$EPOCHREALTIME"; }
+started=$EPOCHREALTIME # full mode, from the check to the push; light mode is timed below
 [ "$(run_job "{\"kind\":\"check\",\"targets\":[\"$attr\"]}")" = passed ] || fail "second check"
 [ "$(built)" = "['example']" ] || fail "the time zone changes the example machine, but the check built $(built)"
 sha2=$(api POST /api/commit -d '{"message":"feat(example): set the time zone"}' | json '["sha"]')
@@ -207,6 +216,7 @@ else # both systems were built by the two checks
   [ "$(echo "$pushdiff" | json '["hosts"][0]["closure"]["sizeTo"] > 0')" = True ] || fail "no closure in the push diff: $pushdiff"
 fi
 api POST /api/push -d '{}' > /dev/null
+full_seconds=$(seconds "$started")
 [ "$(git -C "$work/remote.git" rev-parse main)" = "$sha2" ] || fail "second push"
 echo "ok   edit, diff, check, commit, what the push changes, push"
 
@@ -296,6 +306,39 @@ api POST /api/commit -d '{"message":"Revert the commit that broke example"}' > /
 [ "$(code POST /api/push -d '{}')" = 200 ] || fail "push the revert"
 [ "$(git -C "$work/remote.git" rev-parse 'main^{tree}')" = "$(git -C "$work/remote.git" rev-parse "$main^{tree}")" ] || fail "the revert does not bring back what example ran"
 echo "ok   a failed deployment rolled back: revert, check, commit, push"
+
+# Light mode: a commit only needs its Nix files to parse and a push needs no
+# check; the webhook checks nothing, and Health asks for no check.
+[ "$(code POST /api/mode -d '{"light":true}')" = 200 ] || fail "light mode on"
+[ "$(api GET /api/info | json '["light"]')" = True ] || fail "info does not say light mode"
+hash=$(api GET "/api/file?path=$file" | json '["hash"]')
+broken=$(api GET "/api/file?path=$file" | python3 -c 'import sys, json; print(json.dumps(json.load(sys.stdin)["content"].replace("system.stateVersion", "time.timeZone = ;\n  system.stateVersion")))')
+api PUT /api/file -d "{\"path\":\"$file\",\"content\":$broken,\"base_hash\":\"$hash\"}" > /dev/null
+api POST /api/stage -d '{"paths":[]}' > /dev/null
+[ "$(code POST /api/commit -d '{"message":"feat(example): no time zone"}')" = 422 ] || fail "light mode committed a file that does not parse"
+hash=$(api GET "/api/file?path=$file" | json '["hash"]')
+new=$(api GET "/api/file?path=$file" | python3 -c 'import sys, json; print(json.dumps(json.load(sys.stdin)["content"].replace("time.timeZone = ;", "time.timeZone = \"Europe/Lisbon\";")))')
+api PUT /api/file -d "{\"path\":\"$file\",\"content\":$new,\"base_hash\":\"$hash\"}" > /dev/null
+api POST /api/stage -d '{"paths":[]}' > /dev/null
+started=$EPOCHREALTIME
+lisbon=$(api POST /api/commit -d '{"message":"feat(example): Lisbon time"}' | json '["sha"]') || fail "light commit"
+[ "$(code POST /api/push -d '{"full":true}')" = 412 ] || fail "a push checked here went out unchecked"
+[ "$(code POST /api/push -d '{}')" = 200 ] || fail "light push"
+light_seconds=$(seconds "$started")
+[ "$(git -C "$work/remote.git" rev-parse main)" = "$lisbon" ] || fail "the light push did not reach the remote"
+body="{\"ref\":\"refs/heads/main\",\"before\":\"$promoted\",\"after\":\"$lisbon\"}"
+sig=$(python3 -c 'import hashlib, hmac, sys; print(hmac.new(sys.argv[1].encode(), sys.argv[2].encode(), hashlib.sha256).hexdigest())' "$secret" "$body")
+[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H 'X-Forgejo-Event: push' \
+  -H "X-Forgejo-Signature: $sig" -d "$body" "$base/api/hooks/forgejo")" = 202 ] || fail "the push webhook in light mode"
+sleep 1
+[ -z "$(api GET /api/jobs | python3 -c "import sys, json; print(''.join(j['id'] for j in json.load(sys.stdin)['jobs'] if j.get('commit') == '$lisbon'))")" ] ||
+  fail "light mode checked the pushed commit"
+[ -z "$(finding unchecked-commit)" ] || fail "Health asks for a check in light mode: $(finding unchecked-commit)"
+[ "$(code POST /api/mode -d '{"light":false}')" = 200 ] || fail "light mode off"
+echo "ok   light mode: commit and push in ${light_seconds}s without a check here, against ${full_seconds}s checked"
+if [ -n "${GITHUB_ACTIONS:-}" ] && [ "${E2E_STUB_NIX:-}" != 1 ]; then
+  echo "::notice title=Push timing with real Nix::full mode (check, commit, push dialog, push) ${full_seconds}s; light mode (commit, push) ${light_seconds}s"
+fi
 
 model=$(ready '/api/model?at=working')
 [ "$(echo "$model" | json '["model"]["hosts"][0]["name"]')" = example ] || fail "fleet model: $model"

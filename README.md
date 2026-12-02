@@ -123,7 +123,8 @@ An MCP server gives automation the same features.
   While no pushed commit has passed, every machine is built. The result says which machines were built, which
   failed, which need a reboot, and what Nix built and downloaded (from a dry run
   first). Configurations you tick are dry-built on top, which only evaluates
-  them. A commit needs a passing check of the staged changes, and a push needs a
+  them. Outside [light mode](#light-mode), a commit needs a passing check of the
+  staged changes, and a push needs a
   passing check of the commit being pushed that compared it with the commit a
   check would compare with now (the remote may have moved since, or a check of
   it finished). In the web UI you can override both explicitly; MCP clients
@@ -149,6 +150,13 @@ An MCP server gives automation the same features.
   machine it only evaluated, even for changes never committed, so with the
   binary cache on, the cache may lose the system that machine runs now. Back on
   `true`, a machine is built again only once a change touches it.
+- **Light mode**: Settings → Checks turns the server's checks off. A commit
+  only needs its Nix files to parse (`nix-instantiate --parse`, which evaluates
+  nothing), a push needs no check, and pushed commits are not checked: each
+  machine evaluates and builds what comin pulls before it switches, keeps its
+  running system when that fails, and reports how it went, with what Nix said,
+  in Deployments. One push can still be checked here from the push dialog. See
+  [Light mode](#light-mode).
 - **Checks of pushed commits**: a commit pushed without the console's check
   (from a laptop, Forgejo's web editor, or with Push without checks) is checked
   when the push webhook announces it, on any branch: `nix flake check`, then a
@@ -573,6 +581,9 @@ When **Pull** rebases your local commits onto new remote commits, the result
 was never checked as a whole, so **Push** refuses it: run the checks again with
 nothing staged or changed, then push.
 
+In [light mode](#light-mode) steps 3 and the push dialog's comparison are
+skipped: commit, push, and watch the machines in Deployments.
+
 Never store a secret in the repository in plain text: keep it in
 [Secrets](#secrets), encrypted. Nix copies what it evaluates into the store,
 which every user of the server can read.
@@ -597,6 +608,41 @@ local folder pinned by its hash (`builtins.fetchTree { type = "path"; … }` or 
 to the fleet repository or holds an edit token can copy the data folder, age
 key included, into the Nix store in two tries. Give push access and edit tokens
 only to people who may see the secrets, as in Docker.
+
+### Light mode
+
+Checks make every change wait for `nix flake check` and a build of each
+machine it changes, on this server. That is the safe default, and the slow
+part. **Settings → Checks → Light mode** leaves the validation to the machines,
+which build their systems anyway:
+
+- **Commit** needs no check: the Nix files the commit adds or changes only have
+  to parse (`nix-instantiate --parse`, in milliseconds), so a typo is still
+  caught here. Nothing is evaluated or built.
+- **Push** needs no check, and its dialog skips the per-machine comparison,
+  which evaluates the fleet. Tick **Check this push here first** to push one
+  commit the way full mode does: it must have passed a check, and the dialog
+  shows what each machine gets. When it has not, the console offers to run the
+  checks on it (with nothing staged or changed); push again once they pass.
+- The push webhook fetches but checks nothing, and Health no longer flags the
+  last commit of the branch for missing a check. Forgejo gets no commit status.
+- Each machine validates the commit when comin pulls it: comin evaluates and
+  builds it first and switches only when that worked, so a machine whose build
+  fails keeps the system it runs. Its report says so in **Deployments**, Health
+  and the notifications, with the end of comin's log, where Nix says what
+  failed. comin runs nothing after an evaluation that fails, so the report
+  module asks it every 2 minutes (`comin status --json`, on comin versions
+  that have it) and reports such a commit once. A machine that is off shows
+  as pending (behind) and validates the commit when it is back.
+- Checks still run when you start them, MCP's `run_check` included, and
+  **Try on <machine>** still needs one. A commit with the console's check
+  needs no parse.
+
+Light mode applies to everyone: MCP clients and tokens commit and push without
+`run_check` too. Only the web login can switch it; it is kept in
+`$NIXMGR_DATA/mode.json` and is off on a new install. A fleet made from an
+older starter needs the new `modules/report-deployment*` files for the log
+excerpt and the evaluation reports ([Deployments](#deployments)).
 
 ### Try a change on one machine first
 
@@ -911,7 +957,12 @@ file. The next release no longer accepts it.
 comin versions that have it, `postBuildCommand`, which also reports failed
 builds and commits that leave a machine unchanged. Without it, a machine whose
 configuration a commit does not change looks behind until a commit does change
-it. A systemd timer, `nixos-manager-heartbeat.timer`, sends the heartbeat. The
+it. A failure carries the end of comin's log (`journalctl -u comin`: the last
+40 lines Nix printed for that command), since comin's own message only says
+which command failed. comin runs no command after an evaluation, so a timer,
+`nixos-manager-eval-check.timer`, asks it every 2 minutes (`comin status
+--json`) whether its latest evaluation failed, and reports that commit once; a
+comin without `status --json` reports nothing there. A systemd timer, `nixos-manager-heartbeat.timer`, sends the heartbeat. The
 hook posts with `curl` to `/api/deployments/report`, does nothing without the
 token file, and never fails a deployment. Reports that cannot be delivered
 (nixos-manager is down, say) wait in order in
@@ -1329,7 +1380,8 @@ installed: `machine_dependencies`, `fleet_dependencies`. Secrets:
 `delete_secret` (with `host` for one machine or `module` for a fleet module's
 machines), `reencrypt_secrets`; no tool reads a value back. They call the same
 code as the web UI, including the check rules for commit and push, which MCP
-clients cannot override. Writes and restores need the `base_hash` from
+clients cannot override (in [light mode](#light-mode) there are none to
+override). Writes and restores need the `base_hash` from
 `read_file`, so a client never overwrites an edit it has not seen.
 
 ### Token scopes
@@ -1352,7 +1404,8 @@ curl -H "Authorization: Bearer <token>" http://<server>:8080/api/deployments
 Managing tokens, Settings, the update schedule, the deployment report token
 (and storing the report tokens as secrets) and the editor's language server
 need the web login. Only the person logged in to the web UI
-can commit or push without a passing check. Tokens created before scopes
+can commit or push without a passing check, except in light mode, where
+nobody needs one. Tokens created before scopes
 existed are full tokens, as before; an expired token stays listed, refused,
 until you revoke it.
 
@@ -1396,7 +1449,7 @@ this release:
 |---|---|
 | `NIXMGR_AUTHOR_NAME`, `NIXMGR_AUTHOR_EMAIL` | Commit identity (required) |
 | `NIXMGR_PASSWORD_HASH` or `NIXMGR_PASSWORD_HASH_FILE` | bcrypt hash of the login password (required) |
-| `NIXMGR_DATA` | State folder: working copy, tokens, sessions, passed checks, pushed commits waiting for a check, the commit status token, GC roots of the systems checks built, deployment reports, the age key of the secrets (`sops-age-key`: back it up), the approved machine keys (`sops-machines.json`), and the update schedule with the latest update (`updates.json`) (default `/var/lib/nixos-manager`) |
+| `NIXMGR_DATA` | State folder: working copy, tokens, sessions, passed checks, light mode (`mode.json`), pushed commits waiting for a check, the commit status token, GC roots of the systems checks built, deployment reports, the age key of the secrets (`sops-age-key`: back it up), the approved machine keys (`sops-machines.json`), and the update schedule with the latest update (`updates.json`) (default `/var/lib/nixos-manager`) |
 | `NIXMGR_REPO` | Working copy (default `$NIXMGR_DATA/repo`) |
 | `NIXMGR_REMOTE` | Remote to clone from and push to |
 | `NIXMGR_LISTEN` | Listen address (default `127.0.0.1:8080`; `0.0.0.0:8080` in the image) |
@@ -1821,9 +1874,12 @@ the end of its output is repeated as an annotation on the run's page.
 `scripts/e2e.sh` runs the real server against a fresh flake and a bare git
 remote: login, lock, check, commit gate, commit, push, edit, history and
 restore, Health naming an unchecked commit, a commit pushed from another
-clone checked through the signed webhook, a trial, a rollback, and (with Nix
-stubbed) an installer ISO built from what is pushed and downloaded, and an
-update of the inputs on `flake-update` merged with one click. It uses `nix`
+clone checked through the signed webhook, a trial, a rollback, light mode (a
+file that does not parse refused, then a commit and push without a check, timed
+against the checked push before it: with real Nix in CI the two times are a
+notice on the run's page), and (with Nix stubbed) an installer ISO built from
+what is pushed and downloaded, and an update of the inputs on `flake-update`
+merged with one click. It uses `nix`
 from `PATH`; `E2E_STUB_NIX=1` stubs Nix out. `go test ./internal/core` runs
 `fleet-install` itself against stand-ins for the installer's tools.
 
@@ -1865,7 +1921,8 @@ workflow), and on a push that changes the test itself.
 
 `scripts/dev/fake-nix` stands in for Nix on machines without it: it answers
 the app's evaluations with a fixture fleet of four machines
-(`internal/core/testdata/fleet/`). Run the server with
+(`internal/core/testdata/fleet/`), and `scripts/dev/nix-instantiate` next to it
+parses for light mode's commits. Run the server with
 `NIXMGR_NIX=$PWD/scripts/dev/fake-nix` (and `NIXMGR_FAKE_DELAY=1` to see the
 progress states) to work on the UI.
 

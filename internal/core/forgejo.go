@@ -723,7 +723,7 @@ func (f *Forgejo) record(event string, ok bool, result string) {
 // Hook handles a webhook call whose body was already size-capped. It answers the
 // HTTP status and a short result. Only a correctly signed push does anything:
 // a fetch shortly after, a fast-forward of the current branch when safe, and
-// with Jobs, a check of the pushed commit on any branch.
+// with Jobs, a check of the pushed commit on any branch, unless in light mode.
 func (f *Forgejo) Hook(event, sig string, body []byte) (int, string) {
 	secret, err := f.HookSecret()
 	if err != nil {
@@ -759,7 +759,10 @@ func (f *Forgejo) Hook(event, sig string, body []byte) (int, string) {
 		f.record(event, false, "Refused: the push names no valid commit.")
 		return 400, "not a push event"
 	}
+	light := check && f.Jobs.Light() // the machines validate it: fetch, but check nothing
 	switch {
+	case light:
+		f.record(event, true, fmt.Sprintf("Push to %s received; fetching. Light mode: %.7s is not checked here, each machine builds it before it switches.", branch, p.After))
 	case check:
 		f.record(event, true, fmt.Sprintf("Push to %s received; fetching, then checking %.7s.", branch, p.After))
 	case isBranch && branch == current:
@@ -776,7 +779,7 @@ func (f *Forgejo) Hook(event, sig string, body []byte) (int, string) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if check {
+	if check && !light {
 		f.queuePush(p.After, branch)
 	}
 	if !f.pending {
