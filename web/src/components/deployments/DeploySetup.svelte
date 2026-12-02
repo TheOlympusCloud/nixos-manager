@@ -2,7 +2,7 @@
   import { api, type DeployOverview } from '../../lib/api'
   import { installCommand, localOnly, onSharedToken, TOKEN_FILE, urlLine } from '../../lib/deployments'
   import { loadDeployments } from '../../lib/deployments.svelte'
-  import { fleet } from '../../lib/fleet.svelte'
+  import { fleet, updateReportModule } from '../../lib/fleet.svelte'
   import { codeLink, go, link, machineLink } from '../../lib/router.svelte'
   import { confirmBox, report, toast } from '../../lib/ui.svelte'
   import { copyText } from '../../lib/util'
@@ -110,6 +110,10 @@
         <p class="warn small" role="note"><Icon name="alert" /> This page is open on {location.hostname}, which the machines cannot reach. Use the LAN or Tailscale address they know this server by.</p>
       {:else}
         <p class="muted small">Use the address the machines reach this server at: its LAN name or its Tailscale name.</p>
+        <p class="muted small">
+          Or let this console do it: <button class="small" onclick={() => updateReportModule()}><Icon name="refresh" /> Update the report module</button> writes the
+          module, has every machine comin deploys load it, and sets this address in each one's managed.json, to commit and push.
+        </p>
       {/if}
     </div>
   </li>

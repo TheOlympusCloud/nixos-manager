@@ -102,7 +102,7 @@
     </div>
   {:else if i.id === 'managed-old'}
     <div class="fix"><button class="primary" onclick={() => updateManagedModule()}><Icon name="refresh" /> Update managed.nix</button></div>
-  {:else if i.id === 'report-module-old' || i.id === 'report-module-missing'}
+  {:else if i.id === 'report-module-old' || i.id === 'report-module-missing' || i.id === 'report-no-url'}
     <div class="fix"><button class="primary" onclick={() => updateReportModule()}><Icon name="refresh" /> Update the report module</button></div>
   {:else if i.id === 'eval-error' && i.hosts.length === 1}
     <div class="fix"><a class="btn" href={machineLink(i.hosts[0])}>Open {i.hosts[0]}</a></div>

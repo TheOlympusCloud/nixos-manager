@@ -152,9 +152,19 @@ describe('deployments', () => {
     expect(rollbackOf(m('laptop', { state: 'failed', failure, culprits: [] }))).toBeNull()
   })
   it('says what Update the report module did and what is left', () => {
-    expect(reportUpdateText({ files: ['modules/report-deployment.sh', 'modules/report-deployments.nix'], machines: ['web'], byHand: ['own', 'old'] })).toBe(
-      'Wrote modules/report-deployment.sh and modules/report-deployments.nix. web loads it now, from a custom.nix next to its managed.json. own and old need ../../modules/report-deployments.nix in their imports, by hand. Commit and push it: comin deploys it on every machine.',
+    expect(
+      reportUpdateText({
+        files: ['modules/report-deployment.sh', 'modules/report-deployments.nix'],
+        machines: ['web'],
+        url: 'http://manager:8080',
+        addressed: ['quiet', 'web'],
+        byHand: ['own', 'old'],
+        notEvaluated: ['broken'],
+      }),
+    ).toBe(
+      'Wrote modules/report-deployment.sh and modules/report-deployments.nix. web loads it now, from a custom.nix next to its managed.json. quiet and web report to http://manager:8080 now, set in their managed.json. own and old need a file of yours changed: an import of modules/report-deployments.nix, or fleet.deployReport.url. broken did not evaluate: update again once it does. Commit and push it: comin deploys it on every machine.',
     )
-    expect(reportUpdateText({ files: [], machines: [], byHand: [] })).toBe('The report module was already this release’s.')
+    expect(reportUpdateText({ files: [], machines: [], url: 'http://manager:8080', addressed: [], byHand: [], notEvaluated: [] })).toBe('The report module was already this release’s.')
+    expect(reportUpdateText({ files: [], machines: [], url: '', addressed: [], byHand: [], notEvaluated: [] })).toContain('set fleet.deployReport.url as Deployments → Setup shows')
   })
 })

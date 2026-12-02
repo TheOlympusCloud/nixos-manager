@@ -14,7 +14,7 @@ export function reportReadiness(h: Host | undefined): { fix: boolean; text: stri
   if (!c.comin) return { fix: false, text: `comin does not deploy ${h.name}, so it will not report to Deployments.` }
   if (!c.reportModule) return { fix: true, text: `${h.name} does not load the deployment report module: it would never tell Deployments what it runs.` }
   if (c.reportModule < REPORT_MODULE) return { fix: true, text: `${h.name} loads an older report module: a failed build or evaluation would not say why.` }
-  if (!c.reportUrl) return { fix: false, text: `fleet.deployReport.url is not set, so ${h.name} would report nowhere: Deployments → Setup shows the line.` }
+  if (!c.reportUrl) return { fix: true, text: `fleet.deployReport.url is not set on ${h.name}, so it would report nowhere.` }
   return null
 }
 

@@ -119,12 +119,19 @@ export function forgetQuestion(m: MachineDeployment): string {
 /** What Update the report module did, and what is left. */
 export function reportUpdateText(u: ReportModuleUpdate): string {
   const and = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}` : xs[0])
-  const done = [
+  const one = (xs: string[], a: string, b: string) => (xs.length === 1 ? a : b)
+  const changed = u.files.length + u.machines.length + u.addressed.length > 0
+  return [
     u.files.length ? `Wrote ${and(u.files)}.` : 'The report module was already this release’s.',
-    u.machines.length ? `${and(u.machines)} ${u.machines.length === 1 ? 'loads' : 'load'} it now, from a custom.nix next to ${u.machines.length === 1 ? 'its' : 'their'} managed.json.` : '',
-    u.byHand.length ? `${and(u.byHand)} ${u.byHand.length === 1 ? 'needs' : 'need'} ../../modules/report-deployments.nix in ${u.byHand.length === 1 ? 'its' : 'their'} imports, by hand.` : '',
+    u.machines.length ? `${and(u.machines)} ${one(u.machines, 'loads', 'load')} it now, from a custom.nix next to ${one(u.machines, 'its', 'their')} managed.json.` : '',
+    u.addressed.length ? `${and(u.addressed)} ${one(u.addressed, 'reports', 'report')} to ${u.url} now, set in ${one(u.addressed, 'its', 'their')} managed.json.` : '',
+    u.url ? '' : 'No machine reports yet and this page’s address is not one the machines reach: set fleet.deployReport.url as Deployments → Setup shows.',
+    u.byHand.length ? `${and(u.byHand)} ${one(u.byHand, 'needs', 'need')} a file of yours changed: an import of modules/report-deployments.nix, or fleet.deployReport.url.` : '',
+    u.notEvaluated.length ? `${and(u.notEvaluated)} did not evaluate: update again once ${one(u.notEvaluated, 'it does', 'they do')}.` : '',
+    changed ? 'Commit and push it: comin deploys it on every machine.' : '',
   ]
-  return [...done, u.files.length || u.machines.length ? 'Commit and push it: comin deploys it on every machine.' : ''].filter(Boolean).join(' ')
+    .filter(Boolean)
+    .join(' ')
 }
 
 /** The first lines of an error, for cards and table cells. */

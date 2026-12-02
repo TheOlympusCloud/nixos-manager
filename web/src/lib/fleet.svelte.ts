@@ -1,7 +1,7 @@
 // The evaluated fleet (stale while a new evaluation runs) and editing by clicking.
 import { ApiError, api, type FeatureGroup, type FleetModule, type Host, type MachineCreated, type MachineSpec, type Managed, type ModuleOption, type OptionValues, type PackageEdit, type PackageOverride, type SearchReply } from './api'
 import type { ConfigFormat, KeyringEntry } from './apps'
-import { reportUpdateText } from './deployments'
+import { localOnly, reportUpdateText } from './deployments'
 import { MODULE, machinesWith } from './modules'
 import { fillPath, optionSegments, pathName } from './options'
 import { HOME, HOME_MODULE, SHARED, SHARED_FILE, copySummary } from './packages'
@@ -331,16 +331,17 @@ export async function updateManagedModule(home = false): Promise<boolean> {
  * once confirmed; reviewed in Changes, then committed and pushed.
  */
 export async function updateReportModule(): Promise<boolean> {
+  // The machines reach this console where this page does, unless it is open on the server itself.
+  const url = localOnly(location.hostname) ? '' : location.origin
   const ok = await confirmBox({
     title: 'Update the deployment report module?',
-    message:
-      "modules/report-deployment.sh and modules/report-deployments.nix are replaced with this nixos-manager's, and each machine comin deploys without loading them gets a custom.nix next to its managed.json that loads them. Changes made to them by hand are replaced: the diff shows in Changes before you commit and push.",
+    message: `modules/report-deployment.sh and modules/report-deployments.nix are replaced with this nixos-manager's. Each machine comin deploys without loading them gets a custom.nix next to its managed.json that loads them, and each one without an address gets the one the fleet reports to${url ? ` (${url} when none does yet)` : ''} in its managed.json. Changes made to the module by hand are replaced: the diff shows in Changes before you commit and push.`,
     ok: 'Update it',
   })
   if (!ok) return false
   try {
-    const u = await api.updateReportModule()
-    toast(reportUpdateText(u), u.byHand.length ? 'info' : 'ok', 'Report module', { label: 'View changes', run: () => go('#/changes') })
+    const u = await api.updateReportModule(url)
+    toast(reportUpdateText(u), u.byHand.length || u.notEvaluated.length || !u.url ? 'info' : 'ok', 'Report module', { label: 'View changes', run: () => go('#/changes') })
   } catch (e) {
     return report(e, 'Could not update the report module'), false
   }
