@@ -56,7 +56,8 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 }
 
 // Commit commits the staged changes. Unless force is set they must have passed
-// a check first, so nothing unvalidated reaches the machines by accident.
+// a check first, so nothing unvalidated reaches the machines by accident. In
+// light mode their Nix files only have to parse: the machines validate them.
 func (s *Service) Commit(ctx context.Context, message string, force bool) (string, error) {
 	s.Repo.mu.Lock()
 	defer s.Repo.mu.Unlock()
@@ -64,11 +65,17 @@ func (s *Service) Commit(ctx context.Context, message string, force bool) (strin
 	if err != nil {
 		return "", err
 	}
-	if force {
+	switch {
+	case force:
 		if err := mayForce(ctx, "commit"); err != nil {
 			return "", err
 		}
-	} else if !s.Jobs.Passed(tree) {
+	case s.Jobs.Passed(tree):
+	case s.Jobs.Light():
+		if err := s.parseStaged(ctx); err != nil {
+			return "", err
+		}
+	default:
 		return "", errorf(ErrNotChecked, "the staged changes have not passed a check yet: run the checks first, or commit without checks")
 	}
 	return s.Repo.commit(ctx, message)
@@ -78,8 +85,19 @@ func (s *Service) Commit(ctx context.Context, message string, force bool) (strin
 // being pushed must have a checked tree: a pull that rebased local commits
 // creates a combination nobody checked, and comin would deploy it. The check
 // must also have built every machine the push changes: those whose system
-// differs from what the push lands on, the comparison it made.
+// differs from what the push lands on, the comparison it made. In light mode
+// it needs no check: each machine builds the commit before it switches.
 func (s *Service) Push(ctx context.Context, force bool) (string, error) {
+	return s.pushGated(ctx, force, false)
+}
+
+// PushChecked is Push with full mode's rule in light mode too: one push whose
+// commit this server checked.
+func (s *Service) PushChecked(ctx context.Context) (string, error) {
+	return s.pushGated(ctx, false, true)
+}
+
+func (s *Service) pushGated(ctx context.Context, force, full bool) (string, error) {
 	s.Repo.mu.Lock()
 	defer s.Repo.mu.Unlock()
 	if _, err := s.Repo.currentBranch(ctx); err != nil { // no remote: nothing to push, checked or not
@@ -89,7 +107,7 @@ func (s *Service) Push(ctx context.Context, force bool) (string, error) {
 		if err := mayForce(ctx, "push"); err != nil {
 			return "", err
 		}
-	} else {
+	} else if full || !s.Jobs.Light() {
 		if n, err := s.Repo.git(ctx, "rev-list", "--count", "@{upstream}..HEAD"); err == nil && strings.TrimSpace(n) == "0" {
 			return s.Repo.push(ctx) // nothing new to send
 		}

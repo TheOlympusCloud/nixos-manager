@@ -223,9 +223,17 @@ func (s *Server) apiMux() *http.ServeMux {
 		msg, err := s.Svc.EndTrial(r.Context(), in.Host)
 		return map[string]string{"message": msg}, err
 	}))
-	api.HandleFunc("POST /api/push", post(func(r *http.Request, in struct{ Force bool }) (any, error) {
-		out, err := s.Svc.Push(r.Context(), in.Force)
+	api.HandleFunc("POST /api/push", post(func(r *http.Request, in struct{ Force, Full bool }) (any, error) {
+		push := func(ctx context.Context) (string, error) { return s.Svc.Push(ctx, in.Force) }
+		if in.Full { // light mode, but this push checked here
+			push = s.Svc.PushChecked
+		}
+		out, err := push(r.Context())
 		return map[string]string{"output": out}, err
+	}))
+	// Light mode is a setting: the web login only.
+	api.HandleFunc("POST /api/mode", post(func(r *http.Request, in struct{ Light bool }) (any, error) {
+		return map[string]bool{"light": in.Light}, s.Svc.Jobs.SetLight(in.Light)
 	}))
 	api.HandleFunc("POST /api/pull", post(func(r *http.Request, _ struct{}) (any, error) {
 		out, err := s.Svc.Pull(r.Context())
@@ -587,12 +595,13 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) info(r *http.Request) (any, error) {
 	st, err := s.Svc.Status(r.Context())
-	return map[string]string{
+	return map[string]any{
 		"root":   s.Svc.Repo.Dir,
 		"branch": st.Branch,
 		"author": fmt.Sprintf("%s <%s>", s.Svc.AuthorName, s.Svc.AuthorEmail),
 		"remote": s.Svc.Remote(r.Context()),
 		"web":    s.Svc.WebURL(r.Context()),
+		"light":  s.Svc.Jobs.Light(),
 	}, err
 }
 

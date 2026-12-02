@@ -135,8 +135,12 @@ type CommitCheck struct {
 }
 
 // TipCheck is the state of branch's last commit as comin sees it: on origin,
-// or without a remote, the local branch. nil when there is no such branch.
+// or without a remote, the local branch. nil when there is no such branch, or
+// in light mode, where the machines validate it.
 func (s *Service) TipCheck(ctx context.Context, branch string) *CommitCheck {
+	if s.Jobs.Light() {
+		return nil
+	}
 	ref := "refs/heads/" + branch
 	if _, err := s.Repo.git(ctx, "remote", "get-url", "origin"); err == nil {
 		ref = "refs/remotes/origin/" + branch

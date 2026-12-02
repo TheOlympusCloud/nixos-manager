@@ -256,6 +256,40 @@ func TestFileAndCommitFlowOverHTTP(t *testing.T) {
 	}
 }
 
+// Light mode is switched in Settings, shown in info, and lets a commit through
+// without a check once its Nix files parse.
+func TestLightModeOverHTTP(t *testing.T) {
+	e := newEnv(t)
+	e.login(t)
+	instantiate := "#!/bin/sh\ncase \"$(cat)\" in *syntax-error*) echo 'error: syntax error, unexpected end of file' >&2; exit 1 ;; esac\n"
+	os.WriteFile(filepath.Join(filepath.Dir(e.svc.Jobs.Nix), "nix-instantiate"), []byte(instantiate), 0o755)
+	var info struct{ Light bool }
+	if e.do(t, "GET", "/api/info", nil, &info); info.Light {
+		t.Fatal("light mode before it was turned on")
+	}
+	var mode struct{ Light bool }
+	if code := e.do(t, "POST", "/api/mode", map[string]bool{"light": true}, &mode); code != 200 || !mode.Light {
+		t.Fatalf("light mode on: %d %+v", code, mode)
+	}
+	if e.do(t, "GET", "/api/info", nil, &info); !info.Light {
+		t.Fatal("info does not say light mode")
+	}
+	e.do(t, "PUT", "/api/file", map[string]string{"path": "a.nix", "content": "{ syntax-error\n"}, nil)
+	e.do(t, "POST", "/api/stage", map[string]any{}, nil)
+	var er struct{ Error string }
+	if code := e.do(t, "POST", "/api/commit", map[string]any{"message": "feat: a"}, &er); code != 422 || !strings.Contains(er.Error, "a.nix does not parse") {
+		t.Fatalf("commit of a file that does not parse: %d %q", code, er.Error)
+	}
+	var file struct{ Hash string }
+	e.do(t, "GET", "/api/file?path=a.nix", nil, &file)
+	e.do(t, "PUT", "/api/file", map[string]string{"path": "a.nix", "content": "{ }\n", "base_hash": file.Hash}, nil)
+	e.do(t, "POST", "/api/stage", map[string]any{}, nil)
+	var c struct{ SHA string }
+	if code := e.do(t, "POST", "/api/commit", map[string]any{"message": "feat: a"}, &c); code != 200 || c.SHA == "" {
+		t.Fatalf("commit without a check in light mode: %d", code)
+	}
+}
+
 func TestTokensAndMCPOverHTTP(t *testing.T) {
 	e := newEnv(t)
 	e.login(t)

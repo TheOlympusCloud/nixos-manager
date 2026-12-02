@@ -52,6 +52,9 @@ type Jobs struct {
 	// builds itself when comin deploys it.
 	EvalOnly bool
 
+	light    atomic.Bool // light mode (light.go)
+	modePath string      // where SetLight saves it; "" keeps it in memory only
+
 	mu           sync.Mutex
 	jobs         []*Job // oldest first
 	nextID       int

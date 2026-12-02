@@ -110,6 +110,7 @@ func TestTokenScopesOverHTTP(t *testing.T) {
 		{full, "DELETE", "/api/tokens/" + read.ID, map[string]any{}, 403},
 		{full, "GET", "/api/deployments/token", nil, 403},
 		{full, "GET", "/api/lsp", nil, 403},
+		{full, "POST", "/api/mode", map[string]any{"light": true}, 403},
 		{createdToken{Token: "nxm_wrong", Scope: "wrong"}, "GET", "/api/tree", nil, 401},
 	} {
 		if code := e.bearer(t, c.tok.Token, c.method, c.path, c.body, nil); code != c.want {
