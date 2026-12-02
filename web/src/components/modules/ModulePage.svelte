@@ -345,10 +345,10 @@
             </p>
             {#if secrets?.names.length}
               <p class="small">{secrets.machines.length ? `Opened by ${secrets.machines.join(', ')}` : 'No machine opens them yet'}</p>
-              {#if secretsNote}
+              {#if secretsNote || secrets.stale}
                 <p class="t-warn small" role="status">
-                  ▲ {secretsNote}.
-                  <button class="small" onclick={reencrypt} disabled={busy === 'reencrypt'}>{busy === 'reencrypt' ? 'Re-encrypting…' : 'Re-encrypt'}</button>
+                  ▲ {secretsNote || 'Not encrypted for exactly the machines that get them'}.
+                  {#if secrets.stale}<button class="small" onclick={reencrypt} disabled={busy === 'reencrypt'}>{busy === 'reencrypt' ? 'Re-encrypting…' : 'Re-encrypt'}</button>{/if}
                 </p>
               {/if}
               <div class="table-wrap">

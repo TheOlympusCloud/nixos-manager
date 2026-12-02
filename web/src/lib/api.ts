@@ -499,6 +499,8 @@ export type SecretFile = {
   machines: string[]
   /** A module's file: the approved machines that turn the module on; null while the working copy is evaluated. */
   enabledOn: string[] | null
+  /** A module's file: the approved machines that did not evaluate, which keep what they had; null as enabledOn. */
+  unknown: string[] | null
   stale: boolean
   locked: boolean
   error?: string

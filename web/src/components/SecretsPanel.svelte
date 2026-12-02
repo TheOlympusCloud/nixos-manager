@@ -219,7 +219,7 @@
           {#if f.locked}<span class="badge err" title="Encrypted without this server's key: restore the key it was made with">this server cannot open it</span>{/if}
           {#if f.host && !f.module && !keyed.has(f.host)}<span class="badge" title="Add its key, or delete the file">no key for {f.host}</span>{/if}
         </div>
-        {#if moduleSecretsNote(f)}<p class="t-warn" role="status">▲ {moduleSecretsNote(f)}: Re-encrypt.</p>{/if}
+        {#if moduleSecretsNote(f)}<p class="t-warn" role="status">▲ {moduleSecretsNote(f)}{f.stale ? ': Re-encrypt.' : '.'}</p>{/if}
         {#if f.error}<p class="error-text">{f.error}</p>{/if}
         <ul>
           {#each f.names as n (n)}

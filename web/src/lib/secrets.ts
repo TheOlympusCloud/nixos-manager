@@ -7,15 +7,20 @@ import { controlFor } from './options'
 export const cominSecret = 'comin-token'
 export const reportSecret = 'nixos-manager-report'
 
-/** For a fleet module's file, why it waits for Re-encrypt: machines that turned the module on or off since it was encrypted. */
+/**
+ * For a fleet module's file, the machines that turned the module on or off since it was encrypted (Re-encrypt
+ * follows them), and those that did not evaluate, which keep what they had.
+ */
 export function moduleSecretsNote(f: SecretFile): string {
   if (!f.module || !f.enabledOn) return ''
+  const unknown = f.unknown ?? []
   const add = f.enabledOn.filter((m) => !f.machines.includes(m))
-  const drop = f.machines.filter((m) => !f.enabledOn!.includes(m))
+  const drop = f.machines.filter((m) => !f.enabledOn!.includes(m) && !unknown.includes(m))
   const verb = (ms: string[], one: string, many: string) => `${ms.join(', ')} ${ms.length === 1 ? one : many}`
   return [
     add.length ? verb(add, `turns ${f.module} on and cannot open these yet`, `turn ${f.module} on and cannot open these yet`) : '',
     drop.length ? verb(drop, `turns ${f.module} off and can still open these`, `turn ${f.module} off and can still open these`) : '',
+    unknown.length ? verb(unknown, 'did not evaluate and keeps what it had', 'did not evaluate and keep what they had') : '',
   ]
     .filter(Boolean)
     .join('; ')

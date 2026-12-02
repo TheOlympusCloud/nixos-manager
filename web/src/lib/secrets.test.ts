@@ -3,13 +3,14 @@ import type { SecretFile } from './api'
 import { forUsers, moduleSecretsNote, secretNameProblem, secretPath, takesSecretFile } from './secrets'
 
 describe('a fleet module’s secrets', () => {
-  const file = (machines: string[], enabledOn: string[] | null, module = 'bsc'): SecretFile => ({
+  const file = (machines: string[], enabledOn: string[] | null, unknown: string[] = [], module = 'bsc'): SecretFile => ({
     path: `secrets/modules/${module}.json`,
     host: `module:${module}`,
     module,
     names: ['bsc-password'],
     machines,
     enabledOn,
+    unknown: enabledOn && unknown,
     stale: false,
     locked: false,
   })
@@ -18,6 +19,12 @@ describe('a fleet module’s secrets', () => {
     expect(moduleSecretsNote(file(['ares'], ['ares', 'athena']))).toBe('athena turns bsc on and cannot open these yet')
     expect(moduleSecretsNote(file(['ares', 'hades'], []))).toBe('ares, hades turn bsc off and can still open these')
     expect(moduleSecretsNote(file(['hades'], ['ares']))).toBe('ares turns bsc on and cannot open these yet; hades turns bsc off and can still open these')
+  })
+  it('tell a machine that did not evaluate from one that turned the module off', () => {
+    expect(moduleSecretsNote(file(['ares', 'hades'], ['ares'], ['hades']))).toBe('hades did not evaluate and keeps what it had')
+    expect(moduleSecretsNote(file(['hades'], ['ares'], ['hades', 'zeus']))).toBe(
+      'ares turns bsc on and cannot open these yet; hades, zeus did not evaluate and keep what they had',
+    )
   })
   it('say nothing while the working copy is evaluated, or for other files', () => {
     expect(moduleSecretsNote(file(['ares'], null))).toBe('')
