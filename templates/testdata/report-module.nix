@@ -50,11 +50,20 @@ in
     && builtins.elem "timers.target" on.config.systemd.timers.nixos-manager-heartbeat.wantedBy;
   evalCheck = on.config.systemd.services.nixos-manager-eval-check.serviceConfig.ExecStart == "${c.postDeploymentCommand} eval"
     && on.config.systemd.timers.nixos-manager-eval-check.timerConfig.OnUnitActiveSec == "2min";
-  # comin and journalctl are on the script's PATH.
-  tools = map (t: lib.hasInfix "${t}/bin" (builtins.readFile c.postDeploymentCommand)) [
-    (lib.getBin on.config.services.comin.package)
-    (lib.getBin on.config.systemd.package)
-  ];
+  # comin and journalctl are on the script's PATH. A regex may not refer to a
+  # store path (hasInfix matches one), so the folder is compared as plain text.
+  tools =
+    map
+      (
+        t:
+        lib.hasInfix (builtins.unsafeDiscardStringContext "${lib.getBin t}/bin") (
+          builtins.readFile c.postDeploymentCommand
+        )
+      )
+      [
+        on.config.services.comin.package
+        on.config.systemd.package
+      ];
   # How many hours each machine may stay silent, as the script sends it.
   silentAfter = [
     (lib.hasInfix "silent_after=2\n" (builtins.readFile c.postDeploymentCommand))
