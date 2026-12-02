@@ -490,7 +490,7 @@ func TestReportModuleWiresComin(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got["deploy"] != true || got["off"] != true || (got["build"] != true && got["build"] != "absent") || got["heartbeat"] != true ||
-		got["evalCheck"] != true || fmt.Sprint(got["tools"]) != "[true true]" || fmt.Sprint(got["silentAfter"]) != "[true true]" {
+		got["evalCheck"] != true || got["version"] != float64(2) || fmt.Sprint(got["tools"]) != "[true true]" || fmt.Sprint(got["silentAfter"]) != "[true true]" {
 		t.Fatalf("wiring: %v", got)
 	}
 	if out, err := exec.Command("nix", append(nix, "build", "--impure", "--no-link", "--file", "testdata/report-module.nix", "script")...).CombinedOutput(); err != nil {

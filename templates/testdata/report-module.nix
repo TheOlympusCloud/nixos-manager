@@ -48,6 +48,7 @@ in
   heartbeat = beat.serviceConfig.ExecStart == "${c.postDeploymentCommand} heartbeat"
     && on.config.systemd.timers.nixos-manager-heartbeat.timerConfig.OnUnitActiveSec == "15min"
     && builtins.elem "timers.target" on.config.systemd.timers.nixos-manager-heartbeat.wantedBy;
+  version = on.config.fleet.deployReport.version;
   evalCheck = on.config.systemd.services.nixos-manager-eval-check.serviceConfig.ExecStart == "${c.postDeploymentCommand} eval"
     && on.config.systemd.timers.nixos-manager-eval-check.timerConfig.OnUnitActiveSec == "2min";
   # comin and journalctl are on the script's PATH. A regex may not refer to a
