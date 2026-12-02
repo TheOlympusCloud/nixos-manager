@@ -1,8 +1,10 @@
-# Gives this machine its secrets with sops-nix: each value in secrets/common.json
-# and secrets/hosts/<this machine>.json becomes a file, /run/secrets/<name>,
-# decrypted on the machine with its SSH host key. nixos-manager writes those files,
-# encrypted for its own key and the machines', and .sops.yaml (Settings → Secrets);
-# never put a secret in this repository unencrypted.
+# Gives this machine its secrets with sops-nix: each value in secrets/common.json,
+# secrets/hosts/<this machine>.json and secrets/modules/<module>.json for each
+# fleet module it turns on (fleet.modules.<module>.enable) becomes a file,
+# /run/secrets/<name>, decrypted on the machine with its SSH host key. A machine's
+# own value wins over a module's, and a module's over common.json's. nixos-manager
+# writes those files, encrypted for its own key and the machines', and .sops.yaml
+# (Settings → Secrets); never put a secret in this repository unencrypted.
 #
 # A machine gets them once a person approved its SSH host key (Settings → Secrets
 # → Machine keys): nixos-manager then names its age key in .sops.yaml. It declares
@@ -11,6 +13,10 @@
 # only in secrets/hosts/<name>.pub, waiting for approval.
 # Owner, mode or neededForUsers of a secret are set as usual, next to it:
 #   sops.secrets.wifi.owner = "wpa_supplicant";
+# A module's secret is there only once its file is encrypted for this machine
+# (Re-encrypt, after the machine turned the module on): use it under
+# lib.mkIf (config.sops.secrets ? <name>). Never make a fleet module's enable
+# depend on config.sops.secrets: which secrets exist depends on it.
 {
   config,
   lib,
@@ -41,8 +47,21 @@ let
           format = lib.mkDefault "json";
         })
       );
-  # A machine's own value wins over the one every machine gets.
-  secrets = declare ../secrets/common.json // declare (../secrets/hosts + "/${host}.json");
+  # The fleet modules' files, each only where its module is on (a module that is
+  # gone, or a managed.nix without fleet modules, counts as off).
+  moduleDir = ../secrets/modules;
+  moduleSecrets = lib.foldl' (
+    acc: f:
+    acc // lib.optionalAttrs (config.fleet.modules.${lib.removeSuffix ".json" f}.enable or false) (declare (moduleDir + "/${f}"))
+  ) { } (
+    lib.attrNames (
+      lib.filterAttrs (f: t: t == "regular" && lib.hasSuffix ".json" f) (
+        lib.optionalAttrs (builtins.pathExists moduleDir) (builtins.readDir moduleDir)
+      )
+    )
+  );
+  # A machine's own value wins over a module's, a module's over the one every machine gets.
+  secrets = declare ../secrets/common.json // moduleSecrets // declare (../secrets/hosts + "/${host}.json");
 in
 {
   imports = [ inputs.sops-nix.nixosModules.sops ];

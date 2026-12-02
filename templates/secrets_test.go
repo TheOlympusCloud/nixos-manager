@@ -11,7 +11,8 @@ import (
 )
 
 // The machines web and db, with an approved key, as the starter fleet builds them next
-// to pi, whose key waits for approval.
+// to pi, whose key waits for approval. web turns the fleet modules bsc and media
+// on, pi bsc, db none.
 const secretsMachines = `
 let
   nixpkgs = builtins.getFlake "github:NixOS/nixpkgs/nixos-26.05";
@@ -21,7 +22,7 @@ let
     home-manager = builtins.getFlake "github:nix-community/home-manager/release-26.05";
   };
   machine =
-    name:
+    name: on:
     nixpkgs.lib.nixosSystem {
       system = "x86_64-linux";
       specialArgs = { inherit inputs; };
@@ -29,6 +30,15 @@ let
         ./modules/common.nix
         inputs.comin.nixosModules.comin
         inputs.home-manager.nixosModules.home-manager
+        {
+          # Two fleet modules, as managed.nix declares them.
+          options.fleet.modules = nixpkgs.lib.genAttrs [ "bsc" "media" ] (n: {
+            enable = nixpkgs.lib.mkEnableOption n;
+          });
+          config.fleet.modules = nixpkgs.lib.genAttrs on (_: {
+            enable = true;
+          });
+        }
         {
           boot.loader.grub.enable = false;
           fileSystems."/" = {
@@ -56,16 +66,22 @@ let
   };
 in
 {
-  web = show (machine "web");
-  pi = show (machine "pi");
-  db = show (machine "db");
+  web = show (machine "web" [
+    "bsc"
+    "media"
+  ]);
+  pi = show (machine "pi" [ "bsc" ]);
+  db = show (machine "db" [ ]);
 }
 `
 
-// modules/secrets.nix declares every secret of common.json and the machine's
-// own file once its key is approved (its own value wins), points comin and the
-// report hook at theirs, and declares nothing for a machine whose key only waits
-// for approval in secrets/hosts/<name>.pub, nor a file not encrypted for its key.
+// modules/secrets.nix declares every secret of common.json, the machine's own
+// file once its key is approved and each fleet module's file where the module
+// is on (its own value wins over a module's, a module's over common.json's),
+// points comin and the report hook at theirs, and declares nothing for a
+// machine whose key only waits for approval in secrets/hosts/<name>.pub, nor a
+// file not encrypted for its key, nor a module's file where the module is off
+// or gone.
 func TestSecretsModule(t *testing.T) {
 	if os.Getenv("NIXMGR_NIX_TESTS") == "" {
 		t.Skip("needs real Nix and network access: set NIXMGR_NIX_TESTS=1")
@@ -101,7 +117,13 @@ func TestSecretsModule(t *testing.T) {
 		"secrets/hosts/pi.pub":   pub, // a key waiting for approval: nothing
 		"secrets/hosts/db.json":  `{"db-password":"ENC[f]"` + sops("age1server", "age1db"),
 		"secrets/hosts/db.pub":   pub,
-		"machines.nix":           secretsMachines,
+		// web gets bsc's password, and its comin-token over common.json's, but its own wifi.
+		"secrets/modules/bsc.json": `{"bsc-password":"ENC[g]","comin-token":"ENC[h]","wifi":"ENC[i]"` + sops("age1server", "age1web", "age1db"),
+		// web turned media on, but the file is not encrypted for it yet.
+		"secrets/modules/media.json": `{"media-key":"ENC[j]"` + sops("age1server", "age1db"),
+		// No module gone any more.
+		"secrets/modules/gone.json": `{"gone":"ENC[k]"` + sops("age1server", "age1web"),
+		"machines.nix":              secretsMachines,
 	} {
 		os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755)
 		if err := os.WriteFile(filepath.Join(dir, p), []byte(body), 0o644); err != nil {
@@ -126,8 +148,9 @@ func TestSecretsModule(t *testing.T) {
 	wantWeb := map[string]any{
 		"secrets": map[string]any{
 			"wifi":                 secret("web.json", "wifi"),
-			"comin-token":          secret("common.json", "comin-token"),
+			"comin-token":          secret("bsc.json", "comin-token"),
 			"nixos-manager-report": secret("web.json", "nixos-manager-report"),
+			"bsc-password":         secret("bsc.json", "bsc-password"),
 		},
 		"tokenFile":  "/run/secrets/nixos-manager-report",
 		"cominToken": "/run/secrets/comin-token",
