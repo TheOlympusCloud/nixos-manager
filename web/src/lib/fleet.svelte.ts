@@ -380,7 +380,7 @@ export async function deleteModule(name: string): Promise<boolean> {
   const on = machinesWith(fleet.model?.hosts ?? [], name)
   const ok = await confirmBox({
     title: `Delete the module ${name}?`,
-    message: `Its folder, modules/fleet/${name}/, goes, and every managed.json stops turning it on or setting its options${on.length ? ` (${list(on)} ${on.length > 1 ? 'have' : 'has'} it on now)` : ''}. Hand-written Nix that still uses it fails the next check. Review it all in Changes before you commit.`,
+    message: `Its folder, modules/fleet/${name}/, goes with its secrets (secrets/modules/${name}.json), and every managed.json stops turning it on or setting its options${on.length ? ` (${list(on)} ${on.length > 1 ? 'have' : 'has'} it on now)` : ''}. Hand-written Nix that still uses it fails the next check. Review it all in Changes before you commit.`,
     ok: 'Delete it',
     danger: true,
   })

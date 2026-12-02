@@ -1,5 +1,29 @@
 import { describe, expect, it } from 'vitest'
-import { forUsers, secretNameProblem, secretPath, takesSecretFile } from './secrets'
+import type { SecretFile } from './api'
+import { forUsers, moduleSecretsNote, secretNameProblem, secretPath, takesSecretFile } from './secrets'
+
+describe('a fleet module’s secrets', () => {
+  const file = (machines: string[], enabledOn: string[] | null, module = 'bsc'): SecretFile => ({
+    path: `secrets/modules/${module}.json`,
+    host: `module:${module}`,
+    module,
+    names: ['bsc-password'],
+    machines,
+    enabledOn,
+    stale: false,
+    locked: false,
+  })
+  it('say which machines turned the module on or off since they were encrypted', () => {
+    expect(moduleSecretsNote(file(['ares'], ['ares']))).toBe('')
+    expect(moduleSecretsNote(file(['ares'], ['ares', 'athena']))).toBe('athena turns bsc on and cannot open these yet')
+    expect(moduleSecretsNote(file(['ares', 'hades'], []))).toBe('ares, hades turn bsc off and can still open these')
+    expect(moduleSecretsNote(file(['hades'], ['ares']))).toBe('ares turns bsc on and cannot open these yet; hades turns bsc off and can still open these')
+  })
+  it('say nothing while the working copy is evaluated, or for other files', () => {
+    expect(moduleSecretsNote(file(['ares'], null))).toBe('')
+    expect(moduleSecretsNote({ ...file(['ares'], ['web']), module: undefined })).toBe('')
+  })
+})
 
 describe('secret names', () => {
   it('takes what the server takes', () => {

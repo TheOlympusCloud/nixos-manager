@@ -475,7 +475,7 @@ export const api = {
   setMachineKey: (host: string, key: string) => request<SecretMachine>('PUT', `/api/secrets/machines/${encodeURIComponent(host)}`, { key }),
   /** Removes a machine's key and its own secrets; the shared ones are encrypted again without it. */
   removeMachineKey: (host: string) => request<void>('DELETE', `/api/secrets/machines/${encodeURIComponent(host)}`, {}),
-  /** host "": for every machine with a key. */
+  /** host "": for every machine with a key; module:<name>: the machines that turn that fleet module on. */
   setSecret: (host: string, name: string, value: string) => request<void>('PUT', '/api/secrets', { host, name, value }),
   deleteSecret: (host: string, name: string) => post<void>('/api/secrets/delete', { host, name }),
   /** The value in plain text: only with full access, when the person asks. */
@@ -489,7 +489,20 @@ export const api = {
 // ---- secrets (Settings) ----
 
 export type SecretMachine = { name: string; key: string; fingerprint: string; recipient: string; error?: string }
-export type SecretFile = { path: string; host: string; names: string[]; stale: boolean; locked: boolean; error?: string }
+export type SecretFile = {
+  path: string
+  /** '' for every machine with a key, a machine, or module:<name> for a fleet module's file. */
+  host: string
+  module?: string
+  names: string[]
+  /** The approved machines that can open it now. */
+  machines: string[]
+  /** A module's file: the approved machines that turn the module on; null while the working copy is evaluated. */
+  enabledOn: string[] | null
+  stale: boolean
+  locked: boolean
+  error?: string
+}
 export type SecretsStatus = {
   /** Tools not found on the server. */
   missing: string[]

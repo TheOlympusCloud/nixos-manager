@@ -1,10 +1,25 @@
 // Secrets kept with sops-nix (Settings → Secrets): the rules the server applies,
 // and where an option form can use one.
+import type { SecretFile } from './api'
 import { controlFor } from './options'
 
 /** The secret comin pulls a private repository with, and each machine's report token. */
 export const cominSecret = 'comin-token'
 export const reportSecret = 'nixos-manager-report'
+
+/** For a fleet module's file, why it waits for Re-encrypt: machines that turned the module on or off since it was encrypted. */
+export function moduleSecretsNote(f: SecretFile): string {
+  if (!f.module || !f.enabledOn) return ''
+  const add = f.enabledOn.filter((m) => !f.machines.includes(m))
+  const drop = f.machines.filter((m) => !f.enabledOn!.includes(m))
+  const verb = (ms: string[], one: string, many: string) => `${ms.join(', ')} ${ms.length === 1 ? one : many}`
+  return [
+    add.length ? verb(add, `turns ${f.module} on and cannot open these yet`, `turn ${f.module} on and cannot open these yet`) : '',
+    drop.length ? verb(drop, `turns ${f.module} off and can still open these`, `turn ${f.module} off and can still open these`) : '',
+  ]
+    .filter(Boolean)
+    .join('; ')
+}
 
 /** Why the server would refuse this name, or '' (it becomes /run/secrets/<name>). */
 export function secretNameProblem(name: string): string {
