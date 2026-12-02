@@ -1,5 +1,5 @@
 // Deployments as comin reports them: wording, the rollout picture and the setup commands.
-import type { Commit, DeployOverview, DeployState, MachineDeployment } from './api'
+import type { Commit, DeployOverview, DeployState, MachineDeployment, ReportModuleUpdate } from './api'
 import { ago } from './util'
 
 export const short = (sha?: string) => (sha ?? '').slice(0, 7)
@@ -114,6 +114,17 @@ export function pollInterval(ov: DeployOverview | null, now = Date.now()): numbe
 export function forgetQuestion(m: MachineDeployment): string {
   const n = m.reports.length
   return `Delete ${n === 1 ? 'the deployment report' : `the ${n} deployment reports`} of ${m.host}? If it still runs comin and reports again, it comes back.`
+}
+
+/** What Update the report module did, and what is left. */
+export function reportUpdateText(u: ReportModuleUpdate): string {
+  const and = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}` : xs[0])
+  const done = [
+    u.files.length ? `Wrote ${and(u.files)}.` : 'The report module was already this release’s.',
+    u.machines.length ? `${and(u.machines)} ${u.machines.length === 1 ? 'loads' : 'load'} it now, from a custom.nix next to ${u.machines.length === 1 ? 'its' : 'their'} managed.json.` : '',
+    u.byHand.length ? `${and(u.byHand)} ${u.byHand.length === 1 ? 'needs' : 'need'} ../../modules/report-deployments.nix in ${u.byHand.length === 1 ? 'its' : 'their'} imports, by hand.` : '',
+  ]
+  return [...done, u.files.length || u.machines.length ? 'Commit and push it: comin deploys it on every machine.' : ''].filter(Boolean).join(' ')
 }
 
 /** The first lines of an error, for cards and table cells. */

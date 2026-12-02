@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Commit, DeployOverview, MachineDeployment } from './api'
-import { driftDetail, excerpt, failedStep, forgetQuestion, installCommand, onSharedToken, localOnly, pollInterval, progress, rollbackOf, rollingOut, rollout, silenceDetail, sortRank, stateDetail, stateLabel, tileOf, trialOf, tryTargets, urlLine } from './deployments'
+import { driftDetail, excerpt, failedStep, forgetQuestion, reportUpdateText, installCommand, onSharedToken, localOnly, pollInterval, progress, rollbackOf, rollingOut, rollout, silenceDetail, sortRank, stateDetail, stateLabel, tileOf, trialOf, tryTargets, urlLine } from './deployments'
 
 const commit = (sha: string, subject = sha): Commit => ({ sha, short: sha.slice(0, 7), author: 'Pablo', email: 'p@x', date: '2026-11-19T10:00:00Z', subject })
 const m = (host: string, extra: Partial<MachineDeployment> = {}): MachineDeployment => ({ host, state: 'current', branch: 'main', main: 'main', testing: `testing-${host}`, behind: 0, reports: [], silent: false, silentAfter: 2, heartbeats: true, ...extra })
@@ -150,5 +150,11 @@ describe('deployments', () => {
     )
     expect(rollbackOf(m('web', { commit: 'c3' }))).toBeNull()
     expect(rollbackOf(m('laptop', { state: 'failed', failure, culprits: [] }))).toBeNull()
+  })
+  it('says what Update the report module did and what is left', () => {
+    expect(reportUpdateText({ files: ['modules/report-deployment.sh', 'modules/report-deployments.nix'], machines: ['web'], byHand: ['own', 'old'] })).toBe(
+      'Wrote modules/report-deployment.sh and modules/report-deployments.nix. web loads it now, from a custom.nix next to its managed.json. own and old need ../../modules/report-deployments.nix in their imports, by hand. Commit and push it: comin deploys it on every machine.',
+    )
+    expect(reportUpdateText({ files: [], machines: [], byHand: [] })).toBe('The report module was already this release’s.')
   })
 })
