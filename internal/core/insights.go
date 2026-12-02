@@ -339,17 +339,20 @@ func tipInsights(tip *CommitCheck) []Insight {
 }
 
 // reportInsights flag the machines comin deploys that load an older
-// deployment report module than this release's, or none, once the fleet
-// reports at all (some machine has fleet.deployReport.url).
+// deployment report module than this release's, none, or one without an
+// address, once the fleet reports at all (some machine has
+// fleet.deployReport.url).
 func reportInsights(hosts []Host) []Insight {
-	var old, none []string
+	var old, none, silent []string
 	reporting := false
 	for _, h := range hosts {
-		reporting = reporting || h.Checks.ReportURL
+		reporting = reporting || h.Checks.ReportURL != ""
 		switch {
 		case !h.Checks.Comin:
 		case h.Checks.ReportModule == 0:
 			none = append(none, h.Name)
+		case h.Checks.ReportURL == "":
+			silent = append(silent, h.Name)
 		case h.Checks.ReportModule < reportModuleVersion:
 			old = append(old, h.Name)
 		}
@@ -366,7 +369,12 @@ func reportInsights(hosts []Host) []Insight {
 	if len(none) > 0 {
 		out = append(out, Insight{ID: "report-module-missing", Severity: "warning", Hosts: none, Link: "#/deployments",
 			Title:  fmt.Sprintf("%s %s not load the deployment report module", list(none), map[bool]string{true: "does", false: "do"}[len(none) == 1]),
-			Detail: "comin deploys them, but they never tell Deployments what they run or why a deployment failed. Update the report module: it also has each of them load it, from a custom.nix next to its managed.json; then commit and push. A machine with a custom.nix of its own needs ../../modules/report-deployments.nix in that file's imports, by hand."})
+			Detail: "comin deploys them, but they never tell Deployments what they run or why a deployment failed. Update the report module: it has each of them load it, from a custom.nix next to its managed.json, and gives them the fleet's address; then commit and push. A machine with a custom.nix of its own needs the repository's modules/report-deployments.nix in that file's imports, by hand."})
+	}
+	if len(silent) > 0 {
+		out = append(out, Insight{ID: "report-no-url", Severity: "warning", Hosts: silent, Link: "#/deployments",
+			Title:  fmt.Sprintf("%s %s no address to report to", list(silent), map[bool]string{true: "has", false: "have"}[len(silent) == 1]),
+			Detail: "They load the deployment report module, but fleet.deployReport.url is not set on them, while other machines report: they tell Deployments nothing. Update the report module sets the fleet's address in their managed.json; then commit and push."})
 	}
 	return out
 }

@@ -271,7 +271,7 @@ func TestFleetModuleModelWithRealNix(t *testing.T) {
 		t.Fatalf("ct: %+v", ct)
 	}
 	// The starter's common.nix loads this release's report module; it has no address yet.
-	if ct.Checks.ReportModule != reportModuleVersion || ct.Checks.ReportURL {
+	if ct.Checks.ReportModule != reportModuleVersion || ct.Checks.ReportURL != "" {
 		t.Fatalf("ct's report module: %+v", ct.Checks)
 	}
 	want := HostModule{Name: "media", Enable: true, Files: []string{"hosts/ct/managed.json"},

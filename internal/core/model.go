@@ -105,8 +105,8 @@ type Checks struct {
 	CominBranches             []CominBranches `json:"cominBranches"`
 	// ReportModule is the deployment report module it loads
 	// (modules/report-deployments.nix): 0 none, 1 a copy from before versions.
-	ReportModule int  `json:"reportModule"`
-	ReportURL    bool `json:"reportUrl"` // fleet.deployReport.url is set
+	ReportModule int    `json:"reportModule"`
+	ReportURL    string `json:"reportUrl"` // fleet.deployReport.url; "" when unset
 }
 
 // CominBranches are the branches comin follows on one of its remotes

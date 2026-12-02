@@ -281,8 +281,8 @@ func (s *Server) apiMux() *http.ServeMux {
 		return map[string]string{"hash": hash}, err
 	}))
 	// The deployment report module, written into modules/ and loaded where comin runs without it.
-	api.HandleFunc("POST /api/report-module", post(func(r *http.Request, _ struct{}) (any, error) {
-		return s.Svc.UpdateReportModule(r.Context())
+	api.HandleFunc("POST /api/report-module", post(func(r *http.Request, in struct{ URL string }) (any, error) {
+		return s.Svc.UpdateReportModule(r.Context(), in.URL)
 	}))
 	// Fleet modules: their packages and settings are edited as any managed file, at hosts/module:<name>.
 	api.HandleFunc("GET /api/modules", get(func(r *http.Request) (any, error) { return s.Svc.ListModules() }))
