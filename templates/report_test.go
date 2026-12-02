@@ -318,6 +318,120 @@ func TestReportDeploymentScriptPassesShellcheck(t *testing.T) {
 	}
 }
 
+// stubs puts commands that print what is given on PATH: journalctl prints
+// comin's log, comin "status --json" its state. It returns the PATH to set.
+func stubs(t *testing.T, cmds map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, out := range cmds {
+		f := filepath.Join(dir, name+".out")
+		if err := os.WriteFile(f, []byte(out), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\ncat '"+f+"'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return "PATH=" + dir + ":" + os.Getenv("PATH")
+}
+
+// cominLog is comin's journal as journalctl --output=cat prints it: logrus
+// text, Nix's output as msg="logs: …". An older failure comes first.
+const cominLog = `time="2026-12-02T10:00:00Z" level=info msg="logs: error: an older failure"
+time="2026-12-02T10:01:00Z" level=info msg="Fetching remote origin"
+time="2026-12-02T10:02:00Z" level=info msg="logs: building '/nix/store/x-hello.drv'..."
+time="2026-12-02T10:02:01Z" level=info msg="logs: error: builder for '/nix/store/x-hello.drv' failed with exit code 2;"
+time="2026-12-02T10:02:01Z" level=info msg="logs:        last 1 log lines:"
+time="2026-12-02T10:02:01Z" level=info msg="logs:        > make: \"hello.c\" not found"
+time="2026-12-02T10:02:02Z" level=error msg="Build failed"
+`
+
+// A failure carries what Nix said, from its last error on, then comin's own
+// message; a success carries no log.
+func TestReportCarriesCominsLog(t *testing.T) {
+	srv, got, _ := fakeManager(t)
+	dir := t.TempDir()
+	tokenFile := filepath.Join(dir, "token")
+	os.WriteFile(tokenFile, []byte("nxh_secret"), 0o600)
+	script := reporter(t, srv.URL, tokenFile, filepath.Join(dir, "state"), filepath.Join(dir, "root"))
+	path := stubs(t, map[string]string{"journalctl": cominLog})
+	sha := strings.Repeat("a", 40)
+	run := func(env ...string) {
+		t.Helper()
+		cmd := exec.Command(script)
+		cmd.Env = append(append(os.Environ(), path), env...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %v %s", env, err, out)
+		}
+	}
+	run("COMIN_PHASE=build", "COMIN_STATUS=failed", "COMIN_GIT_SHA="+sha, "COMIN_ERROR_MSG=command 'nix build' fails with exit status 1")
+	want := "error: builder for '/nix/store/x-hello.drv' failed with exit code 2;\n       last 1 log lines:\n       > make: \"hello.c\" not found\n\ncommand 'nix build' fails with exit status 1"
+	if s := <-got; s.body["error"] != want {
+		t.Fatalf("error %q, want %q", s.body["error"], want)
+	}
+	run("COMIN_PHASE=build", "COMIN_STATUS=built", "COMIN_GIT_SHA="+sha)
+	if s := <-got; s.body["error"] != "" {
+		t.Fatalf("a build that worked carries %q", s.body["error"])
+	}
+}
+
+// comin runs nothing after an evaluation: "eval" asks comin status and
+// reports a failed evaluation once.
+func TestReportEvaluationFailures(t *testing.T) {
+	srv, got, _ := fakeManager(t)
+	dir := t.TempDir()
+	tokenFile := filepath.Join(dir, "token")
+	os.WriteFile(tokenFile, []byte("nxh_secret"), 0o600)
+	script := reporter(t, srv.URL, tokenFile, filepath.Join(dir, "state"), filepath.Join(dir, "root"))
+	sha := strings.Repeat("b", 40)
+	status := func(uuid, eval string) string {
+		return `{"builder":{"is_evaluating":false,"generation":{"uuid":"` + uuid + `","source":{"git":{"selected_commit_id":"` + sha +
+			`","selected_remote_name":"origin","selected_branch_name":"main"}},"eval_status":"` + eval +
+			`","eval_err":"command 'nix derivation show' fails with exit status 1","build_status":"initialized"}}}`
+	}
+	evalLog := `time="x" level=info msg="logs: error:"
+time="x" level=info msg="logs:        … while evaluating the attribute 'config'"
+time="x" level=info msg="logs:        error: undefined variable 'foo'"
+time="x" level=info msg="logs:        at /nix/store/x-source/hosts/pi/default.nix:5:3:"
+`
+	run := func(cmds map[string]string) {
+		t.Helper()
+		cmd := exec.Command(script, "eval")
+		cmd.Env = append(os.Environ(), stubs(t, cmds))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("eval: %v %s", err, out)
+		}
+	}
+	none := func(what string) {
+		t.Helper()
+		select {
+		case s := <-got:
+			t.Fatalf("%s: reported %+v", what, s.body)
+		default:
+		}
+	}
+
+	run(map[string]string{"comin": status("3f1c-a", "evaluating"), "journalctl": evalLog})
+	none("an evaluation under way")
+	run(map[string]string{"comin": status("3f1c-a", "failed"), "journalctl": evalLog})
+	s := <-got
+	want := map[string]any{"host": "pi", "commit": sha, "phase": "eval", "status": "failed", "ref": "origin/main", "generation": "3f1c-a",
+		"error": "       error: undefined variable 'foo'\n       at /nix/store/x-source/hosts/pi/default.nix:5:3:\n\ncommand 'nix derivation show' fails with exit status 1"}
+	for k, v := range want {
+		if s.body[k] != v {
+			t.Errorf("%s = %#v, want %#v", k, s.body[k], v)
+		}
+	}
+	run(map[string]string{"comin": status("3f1c-a", "failed"), "journalctl": evalLog})
+	none("the same evaluation again")
+	run(map[string]string{"comin": status("77d0-b", "failed")})
+	if s := <-got; s.body["generation"] != "77d0-b" || s.body["error"] != "command 'nix derivation show' fails with exit status 1" {
+		t.Fatalf("the next failed evaluation: %+v", s.body)
+	}
+	run(map[string]string{"comin": "unknown flag: --json"}) // a comin without status --json
+	none("an older comin")
+}
+
 // The module turns reporting on with a URL and hooks both of comin's commands.
 func TestReportModuleWiresComin(t *testing.T) {
 	if os.Getenv("NIXMGR_NIX_TESTS") == "" {
@@ -336,7 +450,7 @@ func TestReportModuleWiresComin(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got["deploy"] != true || got["off"] != true || (got["build"] != true && got["build"] != "absent") || got["heartbeat"] != true ||
-		fmt.Sprint(got["silentAfter"]) != "[true true]" {
+		got["evalCheck"] != true || fmt.Sprint(got["tools"]) != "[true true]" || fmt.Sprint(got["silentAfter"]) != "[true true]" {
 		t.Fatalf("wiring: %v", got)
 	}
 	if out, err := exec.Command("nix", append(nix, "build", "--impure", "--no-link", "--file", "testdata/report-module.nix", "script")...).CombinedOutput(); err != nil {

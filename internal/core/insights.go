@@ -383,10 +383,7 @@ func deployInsights(m *Model, deploys []MachineDeployment, now time.Time) []Insi
 		switch {
 		case d.State == "failed" && d.Failure != nil:
 			f := d.Failure
-			what := "deploy"
-			if f.Phase == "build" {
-				what = "build"
-			}
+			what := f.verb()
 			runs := "It has not deployed anything successfully yet."
 			if d.Commit != "" {
 				runs = fmt.Sprintf("It still runs %.7s.", d.Commit)

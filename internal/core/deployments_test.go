@@ -26,7 +26,8 @@ func TestDeploymentReportsAreValidatedAndKept(t *testing.T) {
 		"short sha":  {Host: "pi", Commit: "abc123", Status: "done"},
 		"upper sha":  {Host: "pi", Commit: strings.ToUpper(sha('a')), Status: "done"},
 		"status":     {Host: "pi", Commit: sha('a'), Status: "running"},
-		"phase":      {Host: "pi", Commit: sha('a'), Phase: "eval", Status: "failed"},
+		"phase":      {Host: "pi", Commit: sha('a'), Phase: "switch", Status: "failed"},
+		"eval done":  {Host: "pi", Commit: sha('a'), Phase: "eval", Status: "done"},
 		"build done": {Host: "pi", Commit: sha('a'), Phase: "build", Status: "done"},
 		"ref":        {Host: "pi", Commit: sha('a'), Status: "done", Ref: "origin/main\n"},
 		"generation": {Host: "pi", Commit: sha('a'), Status: "done", Generation: strings.Repeat("g", 65)},
@@ -39,6 +40,7 @@ func TestDeploymentReportsAreValidatedAndKept(t *testing.T) {
 	}
 	ok(t, d.Record(good, now))
 	ok(t, d.Record(ReportIn{Host: "pi", Commit: sha('b'), Phase: "build", Status: "already built"}, now))
+	ok(t, d.Record(ReportIn{Host: "evalbox", Commit: sha('b'), Phase: "eval", Status: "failed", Error: "error: undefined variable 'foo'"}, now))
 	for i := 0; i < keepReports+5; i++ {
 		ok(t, d.Record(ReportIn{Host: "oldbox", Commit: sha('c'), Status: "failed", Error: "exit status 4"}, now))
 	}

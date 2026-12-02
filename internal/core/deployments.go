@@ -28,9 +28,11 @@ import (
 // deployment (postDeploymentCommand, COMIN_STATUS done or failed) and, in comin
 // versions that have it, after each build (postBuildCommand, COMIN_PHASE=build,
 // built, already built or failed). A build that leaves the machine unchanged is
-// never deployed, so without the build report it would look behind. A timer
-// also sends a heartbeat every 15 minutes, and every report says which system
-// the machine runs and boots.
+// never deployed, so without the build report it would look behind. comin runs
+// nothing after an evaluation, so a timer asks it (comin status) whether its
+// latest one failed, and reports that once (phase eval). Another timer sends a
+// heartbeat every 15 minutes, and every report says which system the machine
+// runs and boots.
 
 const (
 	MaxReportBody  = 16 << 10
@@ -52,7 +54,8 @@ var (
 	reportSHA  = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	reportRef  = regexp.MustCompile(`^[\x21-\x7e]{0,200}$`)
 	reportGen  = regexp.MustCompile(`^[A-Za-z0-9-]{0,64}$`)
-	reportOK   = map[string][]string{"deploy": {"done", "failed"}, "build": {"built", "already built", "failed"}, "heartbeat": {""}}
+	// eval: comin runs no command after an evaluation, so the report script asks it (comin status) whether one failed.
+	reportOK = map[string][]string{"deploy": {"done", "failed"}, "build": {"built", "already built", "failed"}, "eval": {"failed"}, "heartbeat": {""}}
 	// A store path as readlink -f gives it: Nix's base-32 hash, then the name.
 	reportPath = regexp.MustCompile(`^(/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]{1,180})?$`)
 )
@@ -62,7 +65,7 @@ type ReportIn struct {
 	Host       string `json:"host"`
 	Commit     string `json:"commit"`
 	Ref        string `json:"ref"`
-	Phase      string `json:"phase"` // deploy (or empty, from older comin) or build
+	Phase      string `json:"phase"` // deploy (or empty, from older comin), build or eval
 	Status     string `json:"status"`
 	Error      string `json:"error"`
 	Generation string `json:"generation"`
@@ -115,6 +118,17 @@ type DeployReport struct {
 }
 
 func (r DeployReport) failed() bool { return r.Status == "failed" }
+
+// verb is what a failed report failed to do: evaluate, build or deploy.
+func (r DeployReport) verb() string {
+	switch r.Phase {
+	case "eval":
+		return "evaluate"
+	case "build":
+		return "build"
+	}
+	return "deploy"
+}
 
 // Deployments keeps the last reports of each machine in deployments.json,
 // what its latest report of any kind (heartbeats too) said in heartbeats.json,

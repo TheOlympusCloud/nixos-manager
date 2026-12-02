@@ -1,8 +1,10 @@
 # Tells nixos-manager what comin did on this machine, so its Deployments view
-# shows which commit every machine runs and why a deployment failed. A timer
-# also reports every 15 minutes that the machine is up and which system it
-# runs, so nixos-manager notices a machine that stops, or that runs something
-# else than its commit builds. When nixos-manager asks in its reply, a report
+# shows which commit every machine runs and why a deployment failed, with the
+# end of comin's log. comin runs no command after an evaluation, so a timer
+# asks it every 2 minutes whether it could not evaluate a commit. Another
+# reports every 15 minutes that the machine is up and which system it runs,
+# so nixos-manager notices a machine that stops, or that runs something else
+# than its commit builds. When nixos-manager asks in its reply, a report
 # also sends the closure of the system the machine runs (every store path, its
 # size and what it references), for its Dependencies views.
 #
@@ -26,7 +28,10 @@ let
       pkgs.jq
       pkgs.util-linux # flock
       config.nix.package # reads the closure through this machine's own Nix daemon
-    ];
+      config.systemd.package # journalctl: what Nix said when a build failed
+    ]
+    # comin status: whether its latest evaluation failed
+    ++ lib.optional (options.services.comin ? package) config.services.comin.package;
     text = ''
       url=${lib.escapeShellArg cfg.url}
       token_file=${lib.escapeShellArg cfg.tokenFile}
@@ -91,6 +96,28 @@ in
         OnBootSec = "2min";
         OnUnitActiveSec = "15min";
         RandomizedDelaySec = "1min";
+      };
+    };
+
+    # Reports once a commit comin could not evaluate: nothing else would say why
+    # the machine stays behind. It only posts when there is one.
+    systemd.services.nixos-manager-eval-check = {
+      description = "Tell nixos-manager when comin cannot evaluate a commit";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${lib.getExe report} eval";
+        StateDirectory = "nixos-manager-report";
+        StateDirectoryMode = "0700";
+        ProtectSystem = "strict";
+        PrivateTmp = true;
+        NoNewPrivileges = true;
+      };
+    };
+    systemd.timers.nixos-manager-eval-check = {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "3min";
+        OnUnitActiveSec = "2min";
       };
     };
   };

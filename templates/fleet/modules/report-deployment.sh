@@ -1,8 +1,11 @@
 # Body of the report-deployment command (report-deployments.nix sets url,
 # token_file, host, state_dir, silent_after and root before it). comin runs it
 # after each deployment, and in newer versions after each build, with COMIN_*
-# variables describing it; a timer runs it with "heartbeat" every 15 minutes.
-# Every report says which system the machine runs, boots and boots next.
+# variables describing it; a timer runs it with "heartbeat" every 15 minutes,
+# and another with "eval" every 2 minutes, which reports once a commit comin
+# could not evaluate (comin runs no command after an evaluation). A failure
+# carries the end of comin's log, where Nix says what failed. Every report
+# says which system the machine runs, boots and boots next.
 # Reports that cannot be delivered wait, in order, in $state_dir/pending.jsonl;
 # every later run sends them first. When the reply to the run's own report
 # asks for it, the run also posts the closure of the system the machine runs
@@ -150,6 +153,35 @@ send_closure() {
   return 0
 }
 
+# comin_log prints what Nix last said in comin's log, from its last error on,
+# at most 40 lines: comin's own message is only "command '…' fails with exit
+# status 1". comin logs each line of Nix's output as logrus text,
+# msg="logs: <line>", quoted as a Go string.
+comin_log() {
+  journalctl --unit=comin.service --since=-30min --output=cat --no-pager 2>/dev/null |
+    sed -n 's/^.* msg="logs: \(.*\)"$/\1/p' | sed 's/\\"/"/g; s/\\\\/\\/g' |
+    awk '/^[[:space:]]*error:/ { n = 0; e = 1 } { line[n++] = $0 }
+      END { s = (!e && n > 40) ? n - 40 : 0; for (i = s; i < n && i < s + 40; i++) print line[i] }'
+}
+
+# eval_failure sets what to report when comin's latest evaluation failed and
+# has not been reported: it asks comin, which runs no command after an
+# evaluation. False otherwise, and with a comin that has no "status --json".
+eval_failure() {
+  local gen
+  gen=$(timeout 20 comin status --json 2>/dev/null |
+    jq -c '.builder.generation // empty | select(.eval_status == "failed")' 2>/dev/null) || return 1
+  [[ -n $gen ]] || return 1
+  generation=$(jq -r '.uuid // ""' <<<"$gen") || return 1
+  if [[ -z $generation || $generation == "$(cat "$state_dir/eval-reported" 2>/dev/null)" ]]; then
+    return 1
+  fi
+  phase=eval status=failed
+  commit=$(jq -r '.source.git.selected_commit_id // ""' <<<"$gen") || return 1
+  ref=$(jq -r '.source.git | if .selected_remote_name and .selected_branch_name then .selected_remote_name + "/" + .selected_branch_name else "" end' <<<"$gen") || ref=
+  error=$(jq -r '.eval_err // ""' <<<"$gen") || error=
+}
+
 report() {
   if [[ $mode == heartbeat ]]; then
     # Waiting comin reports go first: they say what was deployed. While one
@@ -171,21 +203,37 @@ report() {
     return 0
   fi
 
-  phase=${COMIN_PHASE:-deploy} # comin before postBuildCommand does not set it
-  status=${COMIN_STATUS:-}
-  commit=${COMIN_GIT_SHA:-}
+  if [[ $mode == eval ]]; then
+    eval_failure || return 0
+  else
+    phase=${COMIN_PHASE:-deploy} # comin before postBuildCommand does not set it
+    status=${COMIN_STATUS:-}
+    commit=${COMIN_GIT_SHA:-}
+    ref=${COMIN_GIT_REF:-}
+    generation=${COMIN_GENERATION:-}
+    error=${COMIN_ERROR_MSG:-}
+  fi
   case "$phase/$status" in
-    deploy/done | deploy/failed | build/built | "build/already built" | build/failed) ;;
+    deploy/done | deploy/failed | build/built | "build/already built" | build/failed | eval/failed) ;;
     *) return 0 ;;
   esac
   if [[ ! $commit =~ ^[0-9a-f]{40}$ ]]; then
     return 0
   fi
+  log=
+  if [[ $status == failed ]]; then
+    log=$(comin_log | head -c 3000) || true # bytes: the manager takes 8 KiB of error at most
+  fi
   snapshot
   body=$(jq -nc \
     --arg host "$host" --arg commit "$commit" --arg phase "$phase" --arg status "$status" \
-    --arg ref "${COMIN_GIT_REF:-}" --arg generation "${COMIN_GENERATION:-}" --arg error "${COMIN_ERROR_MSG:-}" "${system[@]}" \
-    '{$host, $commit, $phase, $status, ref: $ref[:200], generation: $generation[:64], error: $error[:2000], $current, $booted, $profile, $reboot, sendsClosure: true}') || return 0
+    --arg ref "$ref" --arg generation "$generation" --arg error "$error" --arg log "$log" "${system[@]}" \
+    '{$host, $commit, $phase, $status, ref: $ref[:200], generation: $generation[:64],
+      error: (if $log == "" then $error[:2000] else $log + "\n\n" + $error[:1000] end),
+      $current, $booted, $profile, $reboot, sendsClosure: true}') || return 0
+  if [[ $mode == eval ]]; then # once per evaluation, delivered or not: a waiting report goes out later
+    printf '%s\n' "$generation" >"$state_dir/eval-reported" || true
+  fi
   code=000
   if flush; then # in order: this report is newer than the waiting ones
     code=$(post "$body" "$reply")
