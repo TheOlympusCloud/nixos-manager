@@ -984,23 +984,29 @@ back if it reports again.
 
 **Keeping the report module current.** The module tells nixos-manager its
 version (`fleet.deployReport.version`), and the evaluation says which one
-each machine loads. Once some machine has `fleet.deployReport.url`, Health
-names the machines comin deploys with an older one, or none, and **Update the
-report module** (MCP: `update_report_module`):
+each machine loads and where it reports. Once some machine has
+`fleet.deployReport.url`, Health names the machines comin deploys with an older
+module, none, or no address. **Update the report module** there, on the
+Installer ISO page, or in Deployments → Setup (MCP: `update_report_module`):
 
 - writes this release's `modules/report-deployment.sh` and
-  `modules/report-deployments.nix`, replacing changes made to them by hand;
-- has each such machine that does not load the module load it, from a new
-  `custom.nix` next to its `managed.json` (`managed.nix` loads that file);
-- names the machines it cannot do so for, which have a `custom.nix` of their
-  own or no `managed.nix`: add `../../modules/report-deployments.nix` to their
-  imports by hand. It never rewrites a file of yours.
+  `modules/report-deployments.nix`, replacing changes made to them by hand. It
+  refuses when the repository's module is newer than this nixos-manager's;
+- has each machine comin deploys that does not load the module load it, from a
+  new `custom.nix` next to its `managed.json` (`managed.nix` loads that file);
+- gives each machine that loads it without an address the one most of the
+  fleet reports to, or, when none reports yet, the address the page is open
+  at, as `fleet.deployReport.url` in its `managed.json`;
+- names the machines it cannot set up without editing a file of yours (a
+  `custom.nix` of their own, no `managed.nix`, or a `managed.json` outside
+  `hosts/<name>/`): add the import of `modules/report-deployments.nix`, or the
+  address, by hand. It also names the machines that did not evaluate.
 
 Review it in Changes, commit and push: comin deploys it on every machine. In
 the starter fleet, `modules/common.nix` already loads the module on every
-machine, so only the files change. A machine with an older module and no
-heartbeats is only flagged as silent when it is behind and has not reported
-for 7 days.
+machine, so only the files and the address change. A machine with an older
+module and no heartbeats is only flagged as silent when it is behind and has
+not reported for 7 days.
 
 ### Rolling back
 
