@@ -270,6 +270,10 @@ func TestFleetModuleModelWithRealNix(t *testing.T) {
 	if ct.Error != "" || ct.ManagedVersion != 7 || len(ct.Modules) != 1 {
 		t.Fatalf("ct: %+v", ct)
 	}
+	// The starter's common.nix loads this release's report module; it has no address yet.
+	if ct.Checks.ReportModule != reportModuleVersion || ct.Checks.ReportURL {
+		t.Fatalf("ct's report module: %+v", ct.Checks)
+	}
 	want := HostModule{Name: "media", Enable: true, Files: []string{"hosts/ct/managed.json"},
 		Options: map[string]HostModuleOption{"port": {Value: float64(8097), Files: []string{"hosts/ct/managed.json"}}}}
 	if !reflect.DeepEqual(ct.Modules[0], want) {

@@ -103,6 +103,10 @@ type Checks struct {
 	Comin                     bool            `json:"comin"`        // deployed by comin from the repository
 	CominRemotes              []string        `json:"cominRemotes"` // the repositories comin pulls from
 	CominBranches             []CominBranches `json:"cominBranches"`
+	// ReportModule is the deployment report module it loads
+	// (modules/report-deployments.nix): 0 none, 1 a copy from before versions.
+	ReportModule int  `json:"reportModule"`
+	ReportURL    bool `json:"reportUrl"` // fleet.deployReport.url is set
 }
 
 // CominBranches are the branches comin follows on one of its remotes

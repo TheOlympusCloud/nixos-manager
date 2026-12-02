@@ -88,8 +88,8 @@ var toolScope = map[string]auth.Scope{
 	"set_keyring_entry": auth.ScopeEdit, "remove_keyring_entry": auth.ScopeEdit,
 	"copy_to_machines": auth.ScopeEdit,
 	"create_module":    auth.ScopeEdit, "edit_module": auth.ScopeEdit, "delete_module": auth.ScopeEdit,
-	"update_managed_module": auth.ScopeEdit,
-	"flake_lock":            auth.ScopeEdit, "flake_update": auth.ScopeEdit, "set_secret": auth.ScopeEdit, "delete_secret": auth.ScopeEdit, "reencrypt_secrets": auth.ScopeEdit,
+	"update_managed_module": auth.ScopeEdit, "update_report_module": auth.ScopeEdit,
+	"flake_lock": auth.ScopeEdit, "flake_update": auth.ScopeEdit, "set_secret": auth.ScopeEdit, "delete_secret": auth.ScopeEdit, "reencrypt_secrets": auth.ScopeEdit,
 
 	"push": auth.ScopeFull, "try_on_machine": auth.ScopeFull, "end_trial": auth.ScopeFull,
 }
@@ -514,6 +514,9 @@ func New(svc *core.Service, version string, scope auth.Scope) *mcp.Server {
 	}) (map[string]string, error) {
 		h, err := svc.UpdateManagedModule(in.BaseHash, in.Home)
 		return map[string]string{"hash": h}, err
+	})
+	tool(s, "update_report_module", "Write this server's deployment report module (modules/report-deployment.sh and modules/report-deployments.nix), which tells deployments what each machine runs and why a deployment failed, and have every machine that runs comin without loading it load it, from a new custom.nix next to its managed.json. fleet_insights' report-module-old and report-module-missing name the machines that need it. byHand lists machines it could not do (a custom.nix of their own, or no managed.nix that loads one): add ../../modules/report-deployments.nix to their imports. Waits for the working copy's evaluation. Then run_check (unless in light mode), commit and push.", func(ctx context.Context, _ struct{}) (core.ReportModuleUpdate, error) {
+		return svc.UpdateReportModule(ctx)
 	})
 	tool(s, "set_option", "Set a NixOS option on a machine through its managed.json, e.g. path [\"services\",\"openssh\",\"enable\"] with value true. Use search_options to find options and their types. A fleet module is turned on with path [\"fleet\",\"modules\",\"<name>\",\"enable\"] and value true, and its options set per machine at [\"fleet\",\"modules\",\"<name>\",\"<option>\"]; with host module:<name>, the path is a setting of the module itself, where a string \"@option:<option>@\" stands for that option's value on each machine.", func(ctx context.Context, in struct {
 		Host  string   `json:"host" jsonschema:"machine name (nixosConfigurations attribute), or * for every machine: modules/managed.json, which applies below each machine's own managed.json where its managed.nix is version 3; or home:<name> for a standalone home (homeConfigurations.<name>) that loads modules/managed-home.nix, whose file is homes/<name>/managed.json; or module:<name> for a fleet module (list_modules), whose packages and settings apply where a machine turns it on"`

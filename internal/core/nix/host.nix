@@ -324,6 +324,10 @@ in
         }) config.services.comin.remotes;
       in
       try (builtins.deepSeq branches branches) [ ];
+    # The deployment report module (modules/report-deployments.nix): 0 not loaded, 1 a copy
+    # from before it had a version; and whether it has the address to report to.
+    reportModule = try (if options ? fleet.deployReport then config.fleet.deployReport.version or 1 else 0) 0;
+    reportUrl = try ((config.fleet.deployReport.url or null) != null) false;
     # Keys that let a normal user in over SSH: without one, keys-only SSH locks everyone out.
     sshUserKeys = try (lib.length (
       lib.concatMap (u: u.openssh.authorizedKeys.keys ++ u.openssh.authorizedKeys.keyFiles) (

@@ -98,6 +98,7 @@ func TestTokenScopesOverHTTP(t *testing.T) {
 		{read, "DELETE", "/api/file", map[string]any{}, 404}, // a known path with another method: as for the web UI
 		{read, "PUT", "/api/file", map[string]string{"path": "r.nix", "content": "1"}, 403},
 		{read, "POST", "/api/stage", map[string]any{}, 403},
+		{read, "POST", "/api/report-module", map[string]any{}, 403},
 		{edit, "POST", "/api/push", map[string]any{}, 403},
 		{edit, "POST", "/api/try", map[string]string{"host": "pi"}, 403}, // a trial pushes
 		{edit, "POST", "/api/try/end", map[string]string{"host": "pi"}, 403},
