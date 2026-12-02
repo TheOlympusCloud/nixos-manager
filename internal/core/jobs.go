@@ -54,6 +54,7 @@ type Jobs struct {
 
 	light    atomic.Bool // light mode (light.go)
 	modePath string      // where SetLight saves it; "" keeps it in memory only
+	evalDir  string      // where evaluations are kept over a restart (evalcache.go); "" keeps none
 
 	mu           sync.Mutex
 	jobs         []*Job // oldest first

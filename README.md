@@ -935,7 +935,7 @@ own job lane, and compares it with what the machine says it runs:
   booted ones.
 
 There is no verdict while comin switches to a new build, or before the commit
-is evaluated; the result of each commit is kept until nixos-manager restarts,
+is evaluated; the result of each commit is kept, over a restart too,
 and a failed evaluation is tried again after an hour.
 
 To turn it on (the **Deployments** view walks you through it):
@@ -1495,7 +1495,7 @@ this release:
 |---|---|
 | `NIXMGR_AUTHOR_NAME`, `NIXMGR_AUTHOR_EMAIL` | Commit identity (required) |
 | `NIXMGR_PASSWORD_HASH` or `NIXMGR_PASSWORD_HASH_FILE` | bcrypt hash of the login password (required) |
-| `NIXMGR_DATA` | State folder: working copy, tokens, sessions, passed checks, light mode (`mode.json`), pushed commits waiting for a check, the commit status token, GC roots of the systems checks built, deployment reports, the age key of the secrets (`sops-age-key`: back it up), the approved machine keys (`sops-machines.json`), and the update schedule with the latest update (`updates.json`) (default `/var/lib/nixos-manager`) |
+| `NIXMGR_DATA` | State folder: working copy, tokens, sessions, passed checks, light mode (`mode.json`), the fleet's evaluations (`evaluations/`: the last 16 evaluations of the fleet and the system each machine builds at its deployed commit, so a restart evaluates nothing it evaluated before), pushed commits waiting for a check, the commit status token, GC roots of the systems checks built, deployment reports, the age key of the secrets (`sops-age-key`: back it up), the approved machine keys (`sops-machines.json`), and the update schedule with the latest update (`updates.json`) (default `/var/lib/nixos-manager`) |
 | `NIXMGR_REPO` | Working copy (default `$NIXMGR_DATA/repo`) |
 | `NIXMGR_REMOTE` | Remote to clone from and push to |
 | `NIXMGR_LISTEN` | Listen address (default `127.0.0.1:8080`; `0.0.0.0:8080` in the image) |
