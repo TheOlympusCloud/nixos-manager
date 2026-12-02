@@ -153,15 +153,24 @@ send_closure() {
   return 0
 }
 
-# comin_log prints what Nix last said in comin's log, from its last error on,
-# at most 40 lines: comin's own message is only "command '…' fails with exit
-# status 1". comin logs each line of Nix's output as logrus text,
-# msg="logs: <line>", quoted as a Go string.
+# comin_log prints the end of what Nix printed for the failed command, at most
+# 40 lines: comin's own message is only "command '…' fails with exit status 1".
+# comin logs each line of Nix's output as msg="logs: <line>", a Go-quoted
+# string, and begins a build or a switch with a line naming the generation, an
+# evaluation with one naming the commit: only output after the last such line
+# counts. Without one, nothing: an older command's output would mislead. jq,
+# not sed or awk, which a systemd service does not have on its PATH.
 comin_log() {
-  journalctl --unit=comin.service --since=-30min --output=cat --no-pager 2>/dev/null |
-    sed -n 's/^.* msg="logs: \(.*\)"$/\1/p' | sed 's/\\"/"/g; s/\\\\/\\/g' |
-    awk '/^[[:space:]]*error:/ { n = 0; e = 1 } { line[n++] = $0 }
-      END { s = (!e && n > 40) ? n - 40 : 0; for (i = s; i < n && i < s + 40; i++) print line[i] }'
+  journalctl --unit=comin.service --since=-3h --output=cat --no-pager 2>/dev/null |
+    jq -nRr --arg generation "$generation" --arg commit "$commit" '
+      def own: contains("msg=\"logs: ") | not;
+      [inputs] as $lines
+      | [range(0; $lines | length) | select(($lines[.] | own)
+          and (($generation != "" and ($lines[.] | contains($generation))) or ($lines[.] | contains($commit))))] | last
+      | if . == null then empty else
+          $lines[. + 1:][] | (capture("msg=(?<m>\"logs: (?:[^\"\\\\]|\\\\.)*\")") | .m | try fromjson catch .[1:-1]) // empty
+          | ltrimstr("logs: ")
+        end' 2>/dev/null | tail -n 40 | tail -c 3000
 }
 
 # eval_failure sets what to report when comin's latest evaluation failed and
@@ -222,7 +231,7 @@ report() {
   fi
   log=
   if [[ $status == failed ]]; then
-    log=$(comin_log | head -c 3000) || true # bytes: the manager takes 8 KiB of error at most
+    log=$(comin_log) || true # at most 3000 bytes: the manager takes 8 KiB of error
   fi
   snapshot
   body=$(jq -nc \
