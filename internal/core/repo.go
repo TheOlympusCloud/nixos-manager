@@ -126,6 +126,11 @@ func OpenRepoSSH(dir, remote, name, email, sshDir string) (*Repo, error) {
 	if r.root, err = os.OpenRoot(dir); err != nil {
 		return nil, err
 	}
+	gitDir, err := r.git(ctx, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return nil, err
+	}
+	dropStaleLocks(strings.TrimSpace(gitDir))
 	out, err := r.git(ctx, "rev-parse", "--git-path", "index", "--git-path", "info/exclude")
 	if err != nil {
 		return nil, err
@@ -137,6 +142,28 @@ func OpenRepoSSH(dir, remote, name, email, sshDir string) (*Repo, error) {
 		r.gitFiles = append(r.gitFiles, p)
 	}
 	return r, nil
+}
+
+// dropStaleLocks removes the lock files of a git that was killed mid-write (a
+// crash, a power cut, a container stopped), which would fail every later
+// status and commit. It runs before this server starts any git that writes,
+// and only this server writes to its working copy, so any lock is stale.
+func dropStaleLocks(gitDir string) {
+	stale := []string{"index.lock", "HEAD.lock", "config.lock", "packed-refs.lock"}
+	for i, f := range stale {
+		stale[i] = filepath.Join(gitDir, f)
+	}
+	filepath.WalkDir(filepath.Join(gitDir, "refs"), func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".lock") {
+			stale = append(stale, p)
+		}
+		return nil // an unreadable folder: nothing to drop there
+	})
+	for _, p := range stale {
+		if err := os.Remove(p); err == nil {
+			slog.Warn("removed a lock file a killed git command left behind", "file", p)
+		}
+	}
 }
 
 // GitError is a failed git command; Msg is git's own explanation.
@@ -160,6 +187,7 @@ func (r *Repo) git(ctx context.Context, args ...string) (string, error) {
 func (r *Repo) gitRun(ctx context.Context, env []string, stdin []byte, args ...string) (string, string, error) {
 	full := append([]string{"-c", "user.name=" + r.AuthorName, "-c", "user.email=" + r.AuthorEmail, "-c", "core.quotePath=false"}, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
+	terminate(cmd) // a request that goes away must not leave .git/index.lock behind
 	cmd.Dir = r.Dir
 	// Literal pathspecs: a path like "*.nix" names that file, never every .nix file.
 	cmd.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_LITERAL_PATHSPECS=1"), env...)
