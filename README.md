@@ -1,9 +1,19 @@
 # nixos-manager
 
+<p align="center">
+  <img src="docs/images/intro.gif" width="800" alt="The console's welcome page: 'Every machine. One source of truth.' next to a turning globe drawn in ASCII characters">
+</p>
+
 A self-hosted console for all the NixOS machines configured by one git flake
 repository. It evaluates every machine with Nix and shows the fleet visually:
 what each machine runs, where it comes from, and what a change will do to it.
 An MCP server gives automation the same features.
+
+| The fleet graph | A machine's page |
+|---|---|
+| ![The fleet graph: three machines with the services they run, their packages and users, and their deployment state, linked to the services they share](docs/images/fleet.png) | ![The homeserver's page: its packages, services, users, ports and file systems, its features and the commit it runs](docs/images/machine.png) |
+| **Health** | **Packages across the fleet** |
+| ![Health: a machine that failed to build, SSH that accepts passwords or root logins, each finding with the machines it concerns and a fix](docs/images/health.png) | ![The packages matrix: every package against every machine, with its version and where it is set](docs/images/packages.png) |
 
 - **Fleet graph**: machines, the services and programs they enable, the shared
   modules that configure them, their packages, users and flake inputs, as an
@@ -191,6 +201,10 @@ to `nixosConfigurations.<its hostname>`.
 **Video tutorial:** [Nix, NixOS and nixos-manager](docs/video.md), a narrated
 46-minute walkthrough of how Nix works and of every part of the console, also
 as one short video per chapter.
+
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=6RzpxML3bPw"><img src="https://img.youtube.com/vi/6RzpxML3bPw/hqdefault.jpg" width="480" alt="Watch the video tutorial on YouTube: One Repo, Every Machine: Nix, NixOS and nixos-manager Explained"></a>
+</p>
 
 ## Run it in a Proxmox LXC (recommended)
 
@@ -616,6 +630,10 @@ machine it changes, on this server. That is the safe default, and the slow
 part. **Settings → Checks → Light mode** leaves the validation to the machines,
 which build their systems anyway:
 
+<p align="center">
+  <img src="docs/images/light-mode.gif" width="800" alt="Light mode: a change that adds three packages is staged and committed without a check, pushed from the light push dialog, then Deployments shows the machines taking the new commit one by one while pi still shows its failed build">
+</p>
+
 - **Commit** needs no check: the Nix files the commit adds or changes only have
   to parse (`nix-instantiate --parse`, in milliseconds), so a typo is still
   caught here. Nothing is evaluated or built.
@@ -876,6 +894,10 @@ at every boot: edit `disk-config.nix` following disko's `luks-*` examples, and
 give nixos-anywhere the passphrase with `--disk-encryption-keys`.
 
 ## Deployments
+
+<p align="center">
+  <img src="docs/images/deployments.png" width="800" alt="Deployments: the rollout of the last commits on main, with each machine on the commit it runs; pi's build failed, with what Nix said and a button to revert the commit that broke it">
+</p>
 
 A push is a deploy: every machine's comin pulls the branch and switches to it.
 With reporting on, each machine tells nixos-manager what comin did, and the
@@ -1948,7 +1970,9 @@ the app's evaluations with a fixture fleet of four machines
 (`internal/core/testdata/fleet/`), and `scripts/dev/nix-instantiate` next to it
 parses for light mode's commits. Run the server with
 `NIXMGR_NIX=$PWD/scripts/dev/fake-nix` (and `NIXMGR_FAKE_DELAY=1` to see the
-progress states) to work on the UI.
+progress states) to work on the UI. The pictures in `docs/images/` are this console on
+that fixture fleet, without its broken machine, with deployment reports posted
+by hand.
 
 `npm run dev` in `web/` serves the UI with hot reload and proxies `/api` to a
 backend on `127.0.0.1:8080`.
