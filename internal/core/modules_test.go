@@ -124,7 +124,7 @@ func TestFleetModuleValidation(t *testing.T) {
 	if _, _, err := s.Read("modules/fleet/ghost/managed.json"); err == nil {
 		t.Fatal("an edit of a missing module created it")
 	}
-	_, err = s.DeleteModule("ghost")
+	_, err = s.DeleteModule(context.Background(), "ghost")
 	isErr(t, err, ErrNotFound)
 	// A conflicting edit is refused.
 	stale := "stale"
@@ -181,7 +181,7 @@ func TestFleetModuleRemovalForgetsMachineSettings(t *testing.T) {
 		t.Fatalf("the module stack still sets the removed option: %+v", stack.Settings)
 	}
 
-	d := must[ModuleDeleted](t)(s.DeleteModule("media"))
+	d := must[ModuleDeleted](t)(s.DeleteModule(context.Background(), "media"))
 	if d.Path != "modules/fleet/media/managed.json" ||
 		!reflect.DeepEqual(d.Machines, []string{"modules/managed.json", "hosts/pi/managed.json", "hosts/web/managed.json", "modules/fleet/stack/managed.json"}) {
 		t.Fatalf("deleted %+v", d)
@@ -213,7 +213,7 @@ func TestFleetModuleRemovalForgetsMachineSettings(t *testing.T) {
 	must[FleetModule](t)(s.CreateModule("media", ""))
 	must[ManagedView](t)(s.SetOption("pi", []string{"fleet", "modules", "media", "enable"}, true, nil))
 	write(t, s.Repo, "hosts/broken/managed.json", "{")
-	_, err := s.DeleteModule("media")
+	_, err := s.DeleteModule(context.Background(), "media")
 	isErr(t, err, ErrInvalid)
 	if _, _, err := s.Read("modules/fleet/media/managed.json"); err != nil {
 		t.Fatal("the module went although a machine file could not be read")

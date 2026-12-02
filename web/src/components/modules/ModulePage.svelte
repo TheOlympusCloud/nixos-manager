@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte'
-  import { api, type ModuleOption, type ModuleOptionType } from '../../lib/api'
+  import { api, type ModuleOption, type ModuleOptionType, type SecretFile } from '../../lib/api'
   import { bigText, frame } from '../../lib/ascii'
   import {
     addPackages,
@@ -20,6 +20,9 @@
   import { optionSegments, pathName } from '../../lib/options'
   import { SHARED } from '../../lib/packages'
   import { codeLink, go, link, machineLink } from '../../lib/router.svelte'
+  import { moduleSecretsNote, secretNameProblem } from '../../lib/secrets'
+  import { refresh } from '../../lib/state.svelte'
+  import { confirmBox, report, toast } from '../../lib/ui.svelte'
   import { managedOptions, showValue } from '../../lib/values'
   import Drawer from '../Drawer.svelte'
   import Icon from '../Icon.svelte'
@@ -105,6 +108,44 @@
   }
   const removeOption = (o: string) => run('o:' + o, () => editModule(name, { options: { [o]: null } }, `Removed the option ${o} of ${name}, and what machines set for it`))
   const usedBy = (o: string) => settings.filter((s) => JSON.stringify(s.value).includes(optionRef(o))).map((s) => s.name)
+
+  // ---- secrets: secrets/modules/<name>.json, for the machines that turn it on ----
+  let secretsOn = $state(false) // the server keeps secrets, with its tools
+  let secrets = $state<SecretFile | null>(null)
+  let secretName = $state('')
+  let secretValue = $state('')
+  const secretProblem = $derived(secretNameProblem(secretName.trim()))
+  const secretsNote = $derived(secrets ? moduleSecretsNote(secrets) : '')
+  async function loadSecrets() {
+    const st = await api.secrets().catch(() => null)
+    secretsOn = !!st && !st.missing.length
+    secrets = st?.files.find((f) => f.module === name) ?? null
+  }
+  // Again after each evaluation: a machine turning the module on or off changes who should open them.
+  $effect(() => {
+    void fleet.model?.tree
+    untrack(loadSecrets)
+  })
+  const changeSecrets = (key: string, fn: () => Promise<unknown>, done: string) =>
+    run(key, async () => {
+      try {
+        await fn()
+        toast(done, 'ok', undefined, { label: 'View changes', run: () => go('#/changes') })
+      } catch (e) {
+        report(e)
+      }
+      await Promise.all([loadSecrets(), refresh()])
+    })
+  function saveSecret(e: SubmitEvent) {
+    e.preventDefault()
+    const n = secretName.trim()
+    changeSecrets('secret', () => api.setSecret(target, n, secretValue).then(() => (secretName = secretValue = '')), `Saved ${n}, encrypted for the machines with ${name} on`)
+  }
+  async function deleteSecret(n: string) {
+    if (await confirmBox({ title: `Delete ${n}`, message: `Machines with ${name} on lose /run/secrets/${n} with the next deployment.`, ok: 'Delete', danger: true }))
+      changeSecrets('secret:' + n, () => api.deleteSecret(target, n), `Deleted ${n}`)
+  }
+  const reencrypt = () => changeSecrets('reencrypt', () => api.reencryptSecrets(), 'Encrypted the secrets again for the machines that get them')
 
   // ---- packages ----
   let picking = $state(false)
@@ -293,6 +334,48 @@
             </form>
           {/if}
         </section>
+
+        {#if secretsOn}
+          <section class="section" aria-labelledby="mod-secrets">
+            <h2 id="mod-secrets">Secrets</h2>
+            <p class="muted small">
+              Passwords and tokens only the machines with {name} on get, as <span class="mono">/run/secrets/&lt;name&gt;</span>: kept in
+              <span class="mono">secrets/modules/{name}.json</span>, encrypted for this server and those machines. A machine's own secret of the same name wins over it, and it wins over one for
+              every machine. Values show only in <a href={link('settings')}>Settings → Secrets</a>.
+            </p>
+            {#if secrets?.names.length}
+              <p class="small">{secrets.machines.length ? `Opened by ${secrets.machines.join(', ')}` : 'No machine opens them yet'}</p>
+              {#if secretsNote || secrets.stale}
+                <p class="t-warn small" role="status">
+                  ▲ {secretsNote || 'Not encrypted for exactly the machines that get them'}.
+                  {#if secrets.stale}<button class="small" onclick={reencrypt} disabled={busy === 'reencrypt'}>{busy === 'reencrypt' ? 'Re-encrypting…' : 'Re-encrypt'}</button>{/if}
+                </p>
+              {/if}
+              <div class="table-wrap">
+                <table class="data">
+                  <tbody>
+                    {#each secrets.names as n (n)}
+                      <tr>
+                        <td class="mono">{n}</td>
+                        <td class="act">
+                          <button class="small ghost" onclick={() => ((secretName = n), (secretValue = ''))}>Change</button>
+                          <button class="small ghost" disabled={busy === 'secret:' + n || secrets.locked} onclick={() => deleteSecret(n)}>Delete</button>
+                        </td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+            {/if}
+            <form class="row add-setting" onsubmit={saveSecret}>
+              <input class="mono name" bind:value={secretName} placeholder="bsc-password" aria-label="Secret name" aria-invalid={!!secretProblem} spellcheck="false" autocomplete="off" />
+              <span>=</span>
+              <input class="mono value" type="password" bind:value={secretValue} placeholder="Encrypted before it is written" aria-label="Its value" autocomplete="off" />
+              <button class="primary small" type="submit" disabled={!secretName.trim() || !!secretProblem || !secretValue || busy === 'secret'}>Save secret</button>
+            </form>
+            {#if secretProblem}<p class="problem small">{secretProblem}</p>{/if}
+          </section>
+        {/if}
 
         <section class="section" aria-labelledby="mod-packages">
           <div class="head">

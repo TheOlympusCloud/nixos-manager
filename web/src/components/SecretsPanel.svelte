@@ -2,9 +2,10 @@
   import { onMount } from 'svelte'
   import { api, type SecretFile, type SecretMachine, type SecretsStatus } from '../lib/api'
   import { frame } from '../lib/ascii'
-  import { fleet } from '../lib/fleet.svelte'
+  import { fleet, loadModules } from '../lib/fleet.svelte'
+  import { MODULE } from '../lib/modules'
   import { go } from '../lib/router.svelte'
-  import { cominSecret, reportSecret, secretNameProblem } from '../lib/secrets'
+  import { cominSecret, moduleSecretsNote, reportSecret, secretNameProblem } from '../lib/secrets'
   import { refresh } from '../lib/state.svelte'
   import { confirmBox, toast } from '../lib/ui.svelte'
 
@@ -17,7 +18,7 @@
   // A machine's key being added or changed, and the secret being written.
   let keyFor = $state('')
   let keyText = $state('')
-  let target = $state('') // '' = every machine with a key
+  let target = $state('') // '' = every machine with a key; module:<name> = the machines that turn it on
   let name = $state('')
   let value = $state('')
   let comin = $state('')
@@ -39,7 +40,11 @@
       show(e)
     }
   }
-  onMount(load)
+  onMount(() => {
+    load()
+    if (!fleet.modules) loadModules()
+  })
+  const forWhom = (host: string) => (host.startsWith(MODULE) ? `for the machines with ${host.slice(MODULE.length)} on` : host ? `for ${host}` : 'for every machine with a key')
 
   /** Runs a change, then shows it as a change of the working copy. */
   async function run(what: string, fn: () => Promise<unknown>, done: string): Promise<boolean> {
@@ -85,7 +90,7 @@
   async function saveSecret(e: SubmitEvent) {
     e.preventDefault()
     const n = name.trim()
-    if (await run('secret', () => api.setSecret(target, n, value), `Saved ${n}, encrypted, ${target ? `for ${target}` : 'for every machine with a key'}`)) {
+    if (await run('secret', () => api.setSecret(target, n, value), `Saved ${n}, encrypted, ${forWhom(target)}`)) {
       name = value = ''
       delete shown[`${target}/${n}`]
     }
@@ -140,8 +145,8 @@
 
     {#if st.stale}
       <p class="t-warn" role="status">
-        ▲ Some secrets are not encrypted for exactly the machines' keys (a key or a file changed outside this page).
-        <button class="small" onclick={() => run('reencrypt', () => api.reencryptSecrets(), 'Encrypted the secrets again for the machines’ keys')} disabled={!!busy}>Re-encrypt</button>
+        ▲ Some secrets are not encrypted for exactly the machines' keys (a key or a file changed outside this page, or a machine turned a module on or off).
+        <button class="small" onclick={() => run('reencrypt', () => api.reencryptSecrets(), 'Encrypted the secrets again for the machines’ keys')} disabled={!!busy}>{busy === 'reencrypt' ? 'Re-encrypting…' : 'Re-encrypt'}</button>
       </p>
     {/if}
 
@@ -208,11 +213,13 @@
     {#each st.files as f (f.path)}
       <div class="file">
         <div class="file-head">
-          <strong>{f.host ? `${f.host} only` : 'Every machine with a key'}</strong>
+          <strong>{f.module ? `Machines with module ${f.module}` : f.host ? `${f.host} only` : 'Every machine with a key'}</strong>
           <span class="mono muted">{f.path}</span>
+          {#if f.module}<span class="muted">{f.machines.length ? `Opened by ${f.machines.join(', ')}` : 'No machine opens it yet'}</span>{/if}
           {#if f.locked}<span class="badge err" title="Encrypted without this server's key: restore the key it was made with">this server cannot open it</span>{/if}
-          {#if f.host && !keyed.has(f.host)}<span class="badge" title="Add its key, or delete the file">no key for {f.host}</span>{/if}
+          {#if f.host && !f.module && !keyed.has(f.host)}<span class="badge" title="Add its key, or delete the file">no key for {f.host}</span>{/if}
         </div>
+        {#if moduleSecretsNote(f)}<p class="t-warn" role="status">▲ {moduleSecretsNote(f)}{f.stale ? ': Re-encrypt.' : '.'}</p>{/if}
         {#if f.error}<p class="error-text">{f.error}</p>{/if}
         <ul>
           {#each f.names as n (n)}
@@ -243,6 +250,7 @@
           <select id="secret-for" bind:value={target}>
             <option value="">Every machine with a key</option>
             {#each st.machines as m (m.name)}<option value={m.name}>{m.name} only</option>{/each}
+            {#each fleet.modules ?? [] as mod (mod.name)}<option value={MODULE + mod.name}>Machines with module {mod.name}</option>{/each}
           </select>
         </div>
         <div class="field">

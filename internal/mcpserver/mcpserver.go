@@ -3,6 +3,7 @@ package mcpserver
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -20,6 +21,23 @@ const outputTail = 20000
 const instructions = `This server edits a git-backed Nix flake repository (NixOS, home-manager and other flake outputs).
 Typical flow: list_files / read_file, write_file with the base_hash from read_file, stage, run_check, commit, push.
 Commits and pushes are only accepted after run_check passed for exactly that content; it builds every machine the change touches, or, when the server sets checks.build = false, only evaluates and dry-builds them (summary.evaluatedOnly) and each machine builds itself when comin deploys. Never write a secret in a file: set_secret stores it encrypted for the machines (sops-nix).`
+
+type secretIn struct {
+	Host   string `json:"host,omitempty" jsonschema:"the machine that alone gets it; without host or module, every machine with a key"`
+	Module string `json:"module,omitempty" jsonschema:"the fleet module whose machines get it (list_modules), instead of host"`
+	Name   string `json:"name" jsonschema:"its name: the file /run/secrets/<name> on the machine"`
+}
+
+// target is the file's host as core.Secrets names it: "", a machine, or module:<name>.
+func (in secretIn) target() (string, error) {
+	switch {
+	case in.Module == "":
+		return in.Host, nil
+	case in.Host != "":
+		return "", fmt.Errorf("give host or module, not both")
+	}
+	return core.ModulePrefix + in.Module, nil
+}
 
 type done struct {
 	Done bool `json:"done"`
@@ -71,7 +89,7 @@ var toolScope = map[string]auth.Scope{
 	"copy_to_machines": auth.ScopeEdit,
 	"create_module":    auth.ScopeEdit, "edit_module": auth.ScopeEdit, "delete_module": auth.ScopeEdit,
 	"update_managed_module": auth.ScopeEdit,
-	"flake_lock":            auth.ScopeEdit, "flake_update": auth.ScopeEdit, "set_secret": auth.ScopeEdit, "delete_secret": auth.ScopeEdit,
+	"flake_lock":            auth.ScopeEdit, "flake_update": auth.ScopeEdit, "set_secret": auth.ScopeEdit, "delete_secret": auth.ScopeEdit, "reencrypt_secrets": auth.ScopeEdit,
 
 	"push": auth.ScopeFull, "try_on_machine": auth.ScopeFull, "end_trial": auth.ScopeFull,
 }
@@ -526,25 +544,38 @@ func New(svc *core.Service, version string, scope auth.Scope) *mcp.Server {
 	tool(s, "delete_module", "Delete a fleet module's folder, and its fleet.modules.<name> settings from every managed.json (each machine's, modules/managed.json and the other modules'), so nothing turns it on there any more. Hand-written Nix that still sets them fails the next check, which names the file.", func(ctx context.Context, in struct {
 		Name string `json:"name"`
 	}) (core.ModuleDeleted, error) {
-		return svc.DeleteModule(in.Name)
+		return svc.DeleteModule(ctx, in.Name)
 	})
 
 	if svc.Secrets != nil {
-		type secretIn struct {
-			Host string `json:"host,omitempty" jsonschema:"the machine that alone gets it; empty for every machine with a key"`
-			Name string `json:"name" jsonschema:"its name: the file /run/secrets/<name> on the machine"`
-		}
-		tool(s, "list_secrets", "The fleet's secrets, kept with sops-nix: this server's age key, each machine's approved key (from its SSH host key; a machine without one gets no secrets; a person approves keys in Settings → Secrets, and proposed lists keys in secrets/hosts/ waiting for that), and the names in secrets/common.json (every machine with a key) and secrets/hosts/<machine>.json, never a value. stale: re-encrypting is needed (Settings → Secrets).", func(ctx context.Context, _ struct{}) (core.SecretsStatus, error) {
-			return svc.Secrets.Status(ctx)
+		tool(s, "list_secrets", "The fleet's secrets, kept with sops-nix: this server's age key, each machine's approved key (from its SSH host key; a machine without one gets no secrets; a person approves keys in Settings → Secrets, and proposed lists keys in secrets/hosts/ waiting for that), and the names in secrets/common.json (every machine with a key), secrets/hosts/<machine>.json and secrets/modules/<module>.json (the machines that turn that fleet module on), never a value. Each file has machines, the approved machines that can open it; a module's file also has enabledOn, the approved machines that turn the module on, and unknown, those that did not evaluate and keep what they had (both null while the working copy is evaluated, or when it does not evaluate). stale: re-encrypting is needed (reencrypt_secrets), e.g. after a machine turned a module on or off.", func(ctx context.Context, in struct {
+			Module string `json:"module,omitempty" jsonschema:"only this fleet module's file"`
+		}) (core.SecretsStatus, error) {
+			st, err := svc.Secrets.Status(ctx)
+			if in.Module != "" {
+				st.Files = slices.DeleteFunc(st.Files, func(f core.SecretFile) bool { return f.Module != in.Module })
+			}
+			return st, err
 		})
-		tool(s, "set_secret", "Add or replace a secret, encrypted before it is written: for every machine with a key (no host) or one machine. It is a change in the working copy, like any other: run_check, commit and push deploy it. Values are never shown back over MCP.", func(ctx context.Context, in struct {
+		tool(s, "set_secret", "Add or replace a secret, encrypted before it is written: for every machine with a key (no host or module), one machine (host), or the machines that turn a fleet module on (module: secrets/modules/<module>.json, after the working copy's evaluation, refused while it does not evaluate; a name belongs to one module, and a machine's own value, then a module's, wins over common.json's). It is a change in the working copy, like any other: run_check, commit and push deploy it. Values are never shown back over MCP.", func(ctx context.Context, in struct {
 			secretIn
 			Value string `json:"value" jsonschema:"the value, text up to 64 KiB"`
 		}) (done, error) {
-			return done{true}, svc.Secrets.Set(ctx, in.Host, in.Name, in.Value)
+			host, err := in.target()
+			if err == nil {
+				err = svc.Secrets.Set(ctx, host, in.Name, in.Value)
+			}
+			return done{true}, err
 		})
-		tool(s, "delete_secret", "Remove a secret (for every machine with no host, or from one machine's file).", func(ctx context.Context, in secretIn) (done, error) {
-			return done{true}, svc.Secrets.Delete(ctx, in.Host, in.Name)
+		tool(s, "delete_secret", "Remove a secret (for every machine with no host or module, from one machine's file, or from a fleet module's).", func(ctx context.Context, in secretIn) (done, error) {
+			host, err := in.target()
+			if err == nil {
+				err = svc.Secrets.Delete(ctx, host, in.Name)
+			}
+			return done{true}, err
+		})
+		tool(s, "reencrypt_secrets", "Encrypt every secrets file again for exactly the keys it should have, and write .sops.yaml: after list_secrets says stale, e.g. once a machine turned a fleet module on (set_option fleet.modules.<name>.enable) and the working copy was evaluated. Waits for that evaluation. Then run_check, commit and push.", func(ctx context.Context, _ struct{}) (done, error) {
+			return done{true}, svc.Secrets.Reencrypt(ctx)
 		})
 	}
 

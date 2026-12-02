@@ -28,6 +28,7 @@ const (
 	SopsConfig    = ".sops.yaml"          // who can open each file below; written here
 	CommonSecrets = "secrets/common.json" // what every machine with a key gets
 	hostSecrets   = "secrets/hosts"       // <name>.pub: a machine's SSH host key; <name>.json: what it alone gets
+	moduleSecrets = "secrets/modules"     // <module>.json: what the machines that turn that fleet module on get
 	ReportSecret  = "nixos-manager-report"
 	CominSecret   = "comin-token"
 	maxSecretSize = 64 << 10
@@ -54,6 +55,12 @@ type Secrets struct {
 	TrustFile string // the approved machine keys, by machine (mode 0600)
 	// The tools, from PATH unless set to a path.
 	Sops, AgeKeygen, SSHToAge string
+	// ModulesOn is, from the working copy's evaluation, the fleet modules each
+	// machine turns on: who gets secrets/modules/<module>.json. A machine that
+	// did not evaluate maps to nil; one not in the map is not in the fleet. A
+	// nil map (the fleet does not evaluate, or without wait while it is
+	// evaluated) knows nothing. nil turns module secrets off.
+	ModulesOn func(ctx context.Context, wait bool) (map[string][]string, error)
 
 	mu        sync.Mutex // the key file
 	keyBytes  []byte     // the key file recipient was read from
@@ -90,19 +97,33 @@ type SecretMachine struct {
 
 type SecretFile struct {
 	Path   string   `json:"path"`
-	Host   string   `json:"host"`   // "" for every machine with a key
-	Names  []string `json:"names"`  // the secrets in it
-	Stale  bool     `json:"stale"`  // encrypted for other keys than it should be
-	Locked bool     `json:"locked"` // this server's key cannot open it
-	Error  string   `json:"error,omitempty"`
+	Host   string   `json:"host"`             // "" for every machine with a key, module:<name> for a fleet module's
+	Module string   `json:"module,omitempty"` // the fleet module whose machines get it
+	Names  []string `json:"names"`            // the secrets in it
+	// Machines are the approved machines that can open it now.
+	Machines []string `json:"machines"`
+	// EnabledOn, for a module's file, are the approved machines that turn the
+	// module on, as the working copy evaluates; null while it is evaluated.
+	EnabledOn []string `json:"enabledOn"`
+	// Unknown, for a module's file, are the approved machines that did not
+	// evaluate: they keep what they had (null while it is evaluated).
+	Unknown []string `json:"unknown"`
+	Stale   bool     `json:"stale"`  // encrypted for other keys than it should be
+	Locked  bool     `json:"locked"` // this server's key cannot open it
+	Error   string   `json:"error,omitempty"`
 }
 
 func secretsFile(host string) string {
 	if host == "" {
 		return CommonSecrets
 	}
+	if m, ok := strings.CutPrefix(host, ModulePrefix); ok {
+		return moduleSecrets + "/" + m + ".json"
+	}
 	return hostSecrets + "/" + host + ".json"
 }
+
+func isModule(host string) bool { return strings.HasPrefix(host, ModulePrefix) }
 
 // run runs a tool with this server's key for sops, stdin as given, and returns stdout.
 func (s *Secrets) run(ctx context.Context, stdin []byte, tool string, args ...string) ([]byte, error) {
@@ -274,9 +295,24 @@ func (s *Secrets) proposed(ctx context.Context, st secretsState) []SecretMachine
 type secretsState struct {
 	admin    string
 	machines []SecretMachine
+	on       map[string][]string // ModulesOn's
+	had      map[string][]string // each module file's recipients now, by path
 }
 
-func (s *Secrets) state(ctx context.Context) (secretsState, error) {
+// modulesOn asks ModulesOn, before Repo.mu: the evaluation takes it. Without
+// wait, not knowing is fine (module files keep what they have), an error too.
+func (s *Secrets) modulesOn(ctx context.Context, wait bool) (map[string][]string, error) {
+	if s.ModulesOn == nil {
+		return nil, nil
+	}
+	on, err := s.ModulesOn(ctx, wait)
+	if !wait {
+		return on, nil
+	}
+	return on, err
+}
+
+func (s *Secrets) state(ctx context.Context, on map[string][]string) (secretsState, error) {
 	if m := s.missing(); len(m) > 0 {
 		return secretsState{}, errorf(ErrInvalid, "%s not found on the server: secrets need sops, age and ssh-to-age (the Nix package and the Docker image bring them)", list(m))
 	}
@@ -285,7 +321,15 @@ func (s *Secrets) state(ctx context.Context) (secretsState, error) {
 		return secretsState{}, err
 	}
 	ms, err := s.machines(ctx)
-	return secretsState{admin, ms}, err
+	st := secretsState{admin: admin, machines: ms, on: on, had: map[string][]string{}}
+	for _, p := range s.files() {
+		if b, rerr := s.Repo.root.ReadFile(p); rerr == nil && isModule(hostOf(p)) {
+			if d, perr := parseSops(p, b); perr == nil {
+				st.had[p] = d.recipients
+			}
+		}
+	}
+	return st, err
 }
 
 // usable refuses changes while an approved key cannot be used (ssh-to-age
@@ -303,11 +347,23 @@ func (st secretsState) has(host string) bool {
 	return slices.ContainsFunc(st.machines, func(m SecretMachine) bool { return m.Name == host })
 }
 
-// recipients of a file: this server, and every machine (host "") or that one.
+// owns reports whether the recipients of host's file are decided here: a
+// machine's file without an approved key is left alone.
+func (st secretsState) owns(host string) bool { return host == "" || isModule(host) || st.has(host) }
+
+// recipients of a file: this server, and every machine (host ""), that one, or
+// those whose evaluation turns the fleet module on (module:<name>). A machine
+// the evaluation does not know (it failed, or is not done) keeps what it had.
 func (st secretsState) recipients(host string) []string {
 	out := []string{st.admin}
+	mod, isMod := strings.CutPrefix(host, ModulePrefix)
 	for _, m := range st.machines {
-		if (host == "" || m.Name == host) && m.Recipient != "" {
+		gets := host == "" || m.Name == host
+		if isMod {
+			mods, known := st.modulesOf(m.Name)
+			gets = known && slices.Contains(mods, mod) || !known && slices.Contains(st.had[secretsFile(host)], m.Recipient)
+		}
+		if gets && m.Recipient != "" {
 			out = append(out, m.Recipient)
 		}
 	}
@@ -315,10 +371,45 @@ func (st secretsState) recipients(host string) []string {
 	return slices.Compact(out)
 }
 
-// sopsYAML is .sops.yaml for the machines: the sops command line then
-// encrypts each file for the keys the console does. The starter's
-// modules/secrets.nix finds a machine's age key by its "- <key> # <name>" line.
-func (st secretsState) sopsYAML() string {
+// modulesOf is what the evaluation says a machine turns on; not known when
+// nothing evaluated or the machine did not. One not in the fleet turns nothing on.
+func (st secretsState) modulesOf(name string) (mods []string, known bool) {
+	if st.on == nil {
+		return nil, false
+	}
+	mods, in := st.on[name]
+	return mods, !in || mods != nil
+}
+
+// enabledOn are the approved machines whose evaluation turns the module on,
+// and those whose evaluation is not known.
+func (st secretsState) enabledOn(mod string) (on, unknown []string) {
+	on, unknown = []string{}, []string{}
+	for _, m := range st.machines {
+		if mods, known := st.modulesOf(m.Name); !known {
+			unknown = append(unknown, m.Name)
+		} else if slices.Contains(mods, mod) {
+			on = append(on, m.Name)
+		}
+	}
+	return on, unknown
+}
+
+// named are the approved machines whose key is one of these recipients.
+func (st secretsState) named(recipients []string) []string {
+	out := []string{}
+	for _, m := range st.machines {
+		if m.Recipient != "" && slices.Contains(recipients, m.Recipient) {
+			out = append(out, m.Name)
+		}
+	}
+	return out
+}
+
+// sopsYAML is .sops.yaml for the machines and these fleet modules' files: the
+// sops command line then encrypts each file for the keys the console does. The
+// starter's modules/secrets.nix finds a machine's age key by its "- <key> # <name>" line.
+func (st secretsState) sopsYAML(modules []string) string {
 	var b strings.Builder
 	b.WriteString("# Written by nixos-manager (Settings → Secrets) when a machine's key is added or\n" +
 		"# removed: who can open each file in secrets/. A machine's key is its SSH host key,\n" +
@@ -327,7 +418,7 @@ func (st secretsState) sopsYAML() string {
 		fmt.Fprintf(&b, "  - path_regex: '^%s$'\n    key_groups:\n      - age:\n", regexp.QuoteMeta(path))
 		for _, r := range st.recipients(host) {
 			who := "this nixos-manager server"
-			if r != st.admin && host != "" { // the machine's own rule names it, even with a key another has too
+			if r != st.admin && host != "" && !isModule(host) { // the machine's own rule names it, even with a key another has too
 				who = host
 			} else if i := slices.IndexFunc(st.machines, func(m SecretMachine) bool { return m.Recipient == r }); i >= 0 && r != st.admin {
 				who = st.machines[i].Name
@@ -340,6 +431,9 @@ func (st secretsState) sopsYAML() string {
 		if m.Error == "" {
 			rule(secretsFile(m.Name), m.Name)
 		}
+	}
+	for _, h := range modules {
+		rule(secretsFile(h), h)
 	}
 	return b.String()
 }
@@ -468,19 +562,24 @@ func (s *Secrets) rewrite(ctx context.Context, st secretsState, p string, recipi
 	return s.encrypt(ctx, vals, recipients)
 }
 
-// files lists the secrets files in the working copy, common.json first.
+// files lists the secrets files in the working copy: common.json, the
+// machines' and the fleet modules'.
 func (s *Secrets) files() []string {
 	out := []string{}
 	if _, err := s.Repo.root.Stat(CommonSecrets); err == nil {
 		out = append(out, CommonSecrets)
 	}
-	matches, _ := fs.Glob(s.Repo.root.FS(), hostSecrets+"/*.json")
-	return append(out, matches...)
+	hosts, _ := fs.Glob(s.Repo.root.FS(), hostSecrets+"/*.json")
+	modules, _ := fs.Glob(s.Repo.root.FS(), moduleSecrets+"/*.json")
+	return append(append(out, hosts...), modules...)
 }
 
 func hostOf(p string) string {
 	if p == CommonSecrets {
 		return ""
+	}
+	if m, ok := strings.CutPrefix(p, moduleSecrets+"/"); ok {
+		return ModulePrefix + strings.TrimSuffix(m, ".json")
 	}
 	h, _ := strings.CutSuffix(strings.TrimPrefix(p, hostSecrets+"/"), ".json")
 	return h
@@ -499,7 +598,7 @@ func (s *Secrets) reconcile(ctx context.Context, st secretsState, w writes) erro
 	s.pubs(st, w)
 	for _, p := range s.files() {
 		host := hostOf(p)
-		if _, ok := w[p]; ok || (host != "" && !st.has(host)) {
+		if _, ok := w[p]; ok || !st.owns(host) {
 			continue
 		}
 		b, err := s.Repo.root.ReadFile(p)
@@ -521,9 +620,17 @@ func (s *Secrets) reconcile(ctx context.Context, st secretsState, w writes) erro
 	return nil
 }
 
-// config adds .sops.yaml when it is not what the machines' keys make.
+// config adds .sops.yaml when it is not what the machines' keys make, with a
+// rule for each fleet module's file that is there after w.
 func (s *Secrets) config(st secretsState, w writes) {
-	want := st.sopsYAML()
+	modules := []string{}
+	for _, p := range slices.Concat(s.files(), slices.Collect(maps.Keys(w))) {
+		if b, written := w[p]; strings.HasPrefix(p, moduleSecrets+"/") && (!written || b != nil) {
+			modules = append(modules, hostOf(p))
+		}
+	}
+	slices.Sort(modules)
+	want := st.sopsYAML(slices.Compact(modules))
 	if cur, err := s.Repo.root.ReadFile(SopsConfig); err != nil || string(cur) != want {
 		w[SopsConfig] = []byte(want)
 	}
@@ -550,19 +657,27 @@ func (s *Secrets) Status(ctx context.Context) (SecretsStatus, error) {
 	if len(out.Missing) > 0 {
 		return out, nil
 	}
-	st, err := s.state(ctx)
+	// Not evaluated yet, or the evaluation cannot start: module files are judged once it is.
+	on, _ := s.modulesOn(ctx, false)
+	st, err := s.state(ctx, on)
 	if err != nil {
 		return out, err
 	}
 	out.Recipient, out.Machines, out.Proposed = st.admin, st.machines, s.proposed(ctx, st)
 	for _, p := range s.files() {
-		f := SecretFile{Path: p, Host: hostOf(p), Names: []string{}}
+		f := SecretFile{Path: p, Host: hostOf(p), Names: []string{}, Machines: []string{}}
+		if mod, ok := strings.CutPrefix(f.Host, ModulePrefix); ok {
+			f.Module = mod
+			if on != nil {
+				f.EnabledOn, f.Unknown = st.enabledOn(mod)
+			}
+		}
 		b, err := s.Repo.root.ReadFile(p)
 		if err == nil {
 			var d sopsDoc
 			if d, err = parseSops(p, b); err == nil {
-				f.Names, f.Locked = d.names, !slices.Contains(d.recipients, st.admin)
-				f.Stale = (f.Host == "" || st.has(f.Host)) && !slices.Equal(d.recipients, st.recipients(f.Host))
+				f.Names, f.Locked, f.Machines = d.names, !slices.Contains(d.recipients, st.admin), st.named(d.recipients)
+				f.Stale = st.owns(f.Host) && !slices.Equal(d.recipients, st.recipients(f.Host))
 			}
 		}
 		if err != nil {
@@ -590,9 +705,10 @@ func (s *Secrets) SetMachineKey(ctx context.Context, host, key string) (SecretMa
 	if _, err := parseHostKey(key); err != nil {
 		return SecretMachine{}, err
 	}
+	on, _ := s.modulesOn(ctx, false)
 	s.Repo.mu.Lock()
 	defer s.Repo.mu.Unlock()
-	st, err := s.state(ctx)
+	st, err := s.state(ctx, on)
 	if err != nil {
 		return SecretMachine{}, err
 	}
@@ -633,9 +749,10 @@ func (s *Secrets) setTrusted(host, key string) error {
 // RemoveMachineKey removes a machine's key and its own secrets; common.json
 // is encrypted again without it, with a new data key.
 func (s *Secrets) RemoveMachineKey(ctx context.Context, host string) error {
+	on, _ := s.modulesOn(ctx, false)
 	s.Repo.mu.Lock()
 	defer s.Repo.mu.Unlock()
-	st, err := s.state(ctx)
+	st, err := s.state(ctx, on)
 	if err != nil {
 		return err
 	}
@@ -657,7 +774,11 @@ func (s *Secrets) RemoveMachineKey(ctx context.Context, host string) error {
 }
 
 func checkSecret(host, name string) error {
-	if host != "" && !machineName.MatchString(host) {
+	if mod, ok := strings.CutPrefix(host, ModulePrefix); ok {
+		if !moduleName.MatchString(mod) {
+			return errorf(ErrInvalid, "invalid module name %q", mod)
+		}
+	} else if host != "" && !machineName.MatchString(host) {
 		return errorf(ErrInvalid, "invalid machine name %q", host)
 	}
 	if !secretName.MatchString(name) || name == "sops" || strings.HasSuffix(name, "_unencrypted") {
@@ -666,12 +787,17 @@ func checkSecret(host, name string) error {
 	return nil
 }
 
-// update changes the values of some machines' files ("" for common.json),
-// encrypted for their recipients, and keeps .sops.yaml current.
+// update changes the values of some files ("" for common.json, a machine's,
+// module:<name> for a fleet module's), encrypted for their recipients, and
+// keeps .sops.yaml current. A module's file waits for the working copy's evaluation.
 func (s *Secrets) update(ctx context.Context, hosts []string, edit func(host string, vals map[string]string) error) error {
+	on, err := s.modulesOn(ctx, slices.ContainsFunc(hosts, isModule))
+	if err != nil {
+		return err
+	}
 	s.Repo.mu.Lock()
 	defer s.Repo.mu.Unlock()
-	st, err := s.state(ctx)
+	st, err := s.state(ctx, on)
 	if err != nil {
 		return err
 	}
@@ -680,7 +806,12 @@ func (s *Secrets) update(ctx context.Context, hosts []string, edit func(host str
 	}
 	w := writes{}
 	for _, h := range hosts {
-		if h != "" && !st.has(h) {
+		switch {
+		case isModule(h) && s.ModulesOn == nil:
+			return errorf(ErrInvalid, "a fleet module's secrets need the fleet's evaluation, which this server does not do")
+		case isModule(h) && on == nil:
+			return errorf(ErrConflict, "the working copy does not evaluate, so which machines turn %s on is not known: fix the evaluation first", strings.TrimPrefix(h, ModulePrefix))
+		case !st.owns(h):
 			return errorf(ErrInvalid, "%s has no key yet: add its SSH host key first", h)
 		}
 		p := secretsFile(h)
@@ -692,7 +823,8 @@ func (s *Secrets) update(ctx context.Context, hosts []string, edit func(host str
 	return s.apply(w)
 }
 
-// Set adds or replaces a secret: for every machine with a key (host "") or one.
+// Set adds or replaces a secret: for every machine with a key (host ""), one,
+// or the machines that turn a fleet module on (module:<name>).
 func (s *Secrets) Set(ctx context.Context, host, name, value string) error {
 	if err := checkSecret(host, name); err != nil {
 		return err
@@ -701,9 +833,34 @@ func (s *Secrets) Set(ctx context.Context, host, name, value string) error {
 		return errorf(ErrInvalid, "a secret's value is text, from 1 byte to 64 KiB")
 	}
 	return s.update(ctx, []string{host}, func(_ string, v map[string]string) error {
+		if mod, ok := strings.CutPrefix(host, ModulePrefix); ok {
+			if err := s.moduleSecretFree(mod, name); err != nil {
+				return err
+			}
+		}
 		v[name] = value
 		return nil
 	})
+}
+
+// moduleSecretFree refuses a module that does not exist (a misspelt name), and
+// a name another module's file has: on a machine with both, either could win.
+func (s *Secrets) moduleSecretFree(mod, name string) error {
+	if _, err := s.Repo.root.Stat(moduleFolder + "/" + mod + "/managed.json"); err != nil {
+		return errorf(ErrNotFound, "there is no module %s", mod)
+	}
+	for _, p := range s.files() {
+		other, ok := strings.CutPrefix(hostOf(p), ModulePrefix)
+		if !ok || other == mod {
+			continue
+		}
+		if b, err := s.Repo.root.ReadFile(p); err == nil {
+			if d, err := parseSops(p, b); err == nil && slices.Contains(d.names, name) {
+				return errorf(ErrConflict, "%s is already a secret of the module %s: a name belongs to one module", name, other)
+			}
+		}
+	}
+	return nil
 }
 
 // Delete removes a secret; a file left empty is deleted.
@@ -725,7 +882,7 @@ func (s *Secrets) Reveal(ctx context.Context, host, name string) (string, error)
 	if err := checkSecret(host, name); err != nil {
 		return "", err
 	}
-	st, err := s.state(ctx)
+	st, err := s.state(ctx, nil)
 	if err != nil {
 		return "", err
 	}
@@ -754,11 +911,16 @@ func (s *Secrets) Reveal(ctx context.Context, host, name string) (string, error)
 }
 
 // Reencrypt writes .sops.yaml and encrypts every file again whose keys are
-// not the machines' (one changed outside the console).
+// not the machines' (one changed outside the console, or a machine turned a
+// fleet module on or off), after the working copy's evaluation.
 func (s *Secrets) Reencrypt(ctx context.Context) error {
+	on, err := s.modulesOn(ctx, true)
+	if err != nil {
+		return err
+	}
 	s.Repo.mu.Lock()
 	defer s.Repo.mu.Unlock()
-	st, err := s.state(ctx)
+	st, err := s.state(ctx, on)
 	if err != nil {
 		return err
 	}
@@ -770,6 +932,65 @@ func (s *Secrets) Reencrypt(ctx context.Context) error {
 		return err
 	}
 	return s.apply(w)
+}
+
+// DropModule deletes a fleet module's secrets file with its rule in .sops.yaml,
+// as the module goes.
+func (s *Secrets) DropModule(ctx context.Context, name string) error {
+	p := secretsFile(ModulePrefix + name)
+	s.Repo.mu.Lock()
+	defer s.Repo.mu.Unlock()
+	if _, err := s.Repo.root.Stat(p); err != nil {
+		return nil
+	}
+	w := writes{p: nil}
+	if len(s.missing()) == 0 { // without the tools .sops.yaml cannot be written; its rule is then stale
+		st, err := s.state(ctx, nil)
+		if err != nil {
+			return err
+		}
+		s.config(st, w)
+	}
+	return s.apply(w)
+}
+
+// ModulesOn is, from the working copy's evaluation, the fleet modules each
+// machine turns on, nil for one that did not evaluate (Secrets.ModulesOn). It
+// is nil when the fleet does not evaluate, and without wait while it is evaluated.
+func (js *Jobs) ModulesOn(ctx context.Context, wait bool) (map[string][]string, error) {
+	for range 3 { // the working copy can move on while it is evaluated
+		m, j, err := js.Model(ctx, "working")
+		if err != nil {
+			return nil, err
+		}
+		if m != nil {
+			if m.Error != "" { // no machine evaluated: nothing is known
+				return nil, nil
+			}
+			on := map[string][]string{}
+			for _, h := range m.Hosts {
+				on[h.Name] = nil // did not evaluate
+				if h.Error == "" {
+					on[h.Name] = []string{}
+					for _, mod := range h.Modules {
+						if mod.Enable {
+							on[h.Name] = append(on[h.Name], mod.Name)
+						}
+					}
+				}
+			}
+			return on, nil
+		}
+		if !wait {
+			return nil, nil
+		}
+		select {
+		case <-j.Done():
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return nil, errorf(ErrConflict, "the working copy kept changing while it was evaluated: try again")
 }
 
 // StoreReportTokens puts each machine's own report token in its secrets, for

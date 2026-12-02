@@ -28,8 +28,9 @@ An MCP server gives automation the same features.
   it), watch it there, then promote it to `main` or end the trial.
 - **Secrets** with sops-nix: Wi-Fi passwords, API keys, password hashes,
   comin's pull token for a private repository and each machine's report token,
-  encrypted in the repository for this server and the machines that get them,
-  each machine decrypting its own with its SSH host key. Settings → Secrets
+  encrypted in the repository for this server and the machines that get them
+  (every machine, one, or those that turn a fleet module on), each machine
+  decrypting its own with its SSH host key. Settings → Secrets
   keeps the machines' keys and `.sops.yaml`, writes values encrypted, and shows
   one only when asked; machine pages list what each machine gets, and option
   forms offer a secret where a file path goes.
@@ -1021,10 +1022,11 @@ each one on its machine as a file, `/run/secrets/<name>`, decrypted there with
 the machine's SSH host key. **Settings → Secrets** keeps them:
 
 ```
-.sops.yaml                 who can open each file below, written by the console
-secrets/common.json        what every machine with a key gets
-secrets/hosts/<name>.pub   a machine's SSH host key (public): its age key comes from it
-secrets/hosts/<name>.json  what that machine alone gets
+.sops.yaml                     who can open each file below, written by the console
+secrets/common.json            what every machine with a key gets
+secrets/hosts/<name>.pub       a machine's SSH host key (public): its age key comes from it
+secrets/hosts/<name>.json      what that machine alone gets
+secrets/modules/<module>.json  what the machines that turn that fleet module on get
 ```
 
 - **This server's key.** The first time Settings needs it, the server makes an
@@ -1070,23 +1072,53 @@ secrets/hosts/<name>.json  what that machine alone gets
   and nothing keeps it. Over the API that needs a token with full access; no
   MCP tool reads a value. Listing the names needs read access, writing a value
   needs edit access.
+- **A fleet module's secrets.** For a credential only one module uses (a
+  printer login, an API key), pick **Machines with module `<module>`** in the
+  form, or use the Secrets section of the module's page: the value goes into
+  `secrets/modules/<module>.json`, encrypted for this server and every machine
+  with an approved key whose evaluation of the working copy turns the module
+  on (`fleet.modules.<module>.enable`, wherever it is set). A name belongs to
+  one module. On a machine, its own value of a name wins over a module's, and
+  a module's over `common.json`'s. When a machine turns the module on or off,
+  the file says which machine and needs **Re-encrypt** (after the working copy
+  is evaluated again), which then belongs in the same commit. Until then a
+  machine that turned it on deploys without the secret, and one that turned it
+  off keeps being able to open the file, though it no longer gets the secret;
+  change a value it should not know. A machine that does not evaluate keeps
+  what it had, and the file says so; one no longer in the flake loses them.
+  While the fleet does not evaluate at all, nothing changes and a module's
+  secret cannot be written. Deleting the module deletes its secrets.
 - **Re-encrypt** appears when a file, `.sops.yaml` or a `.pub` does not match
   the approved keys, after it changed outside this page (a pull, an edit in
-  Code). A file this server's key cannot open is never overwritten.
+  Code), or when a machine turned a fleet module with secrets on or off. A file
+  this server's key cannot open is never overwritten.
 - **Removing a key** makes the machine's settings that use a secret (an option
   set to its path, `neededForUsers`) fail its check: remove them too.
 
 Every change here is a change of the working copy: stage it in **Changes**, run
 the check (it builds the machines whose secrets changed, and sops-nix checks the
 files as part of the build), commit and push. On the machines,
-`modules/secrets.nix` declares every value of `secrets/common.json` and of the
-machine's own file (its own wins) as `sops.secrets.<name>`. Owner, mode or
+`modules/secrets.nix` declares every value of `secrets/common.json`, of each
+module's file where the module is on and of the machine's own file (its own
+wins, then the module's) as `sops.secrets.<name>`. Owner, mode or
 `neededForUsers` go next to it in Nix as usual:
 
 ```nix
 sops.secrets.wifi.owner = "wpa_supplicant";
 networking.wireless.secretsFile = config.sops.secrets.wifi.path;
 ```
+
+A module's secret is declared only once its file is encrypted for the machine,
+so Nix that uses it checks first, as in a module's `custom.nix`:
+
+```nix
+systemd.services.printer-login = lib.mkIf (config.sops.secrets ? printer-password) { … };
+```
+
+Never make a module's `enable` depend on `config.sops.secrets`: which secrets
+exist depends on it. A fleet started before module secrets keeps its own copy
+of `modules/secrets.nix`, which ignores `secrets/modules/`: copy
+`templates/fleet/modules/secrets.nix` over it.
 
 The machine page lists the secrets the machine decrypts and where. An option
 that takes a file path (a password, token or environment file) offers the
@@ -1293,8 +1325,9 @@ tools: `list_files`, `read_file`, `write_file`, `create_folder`, `move_path`,
 `list_targets`, `run_check`, `flake_lock`, `flake_update`. Deployments:
 `deployments`, `try_on_machine`, `end_trial`, and what the machines have
 installed: `machine_dependencies`, `fleet_dependencies`. Secrets:
-`list_secrets` (names and keys), `set_secret`, `delete_secret`; no tool reads a
-value back. They call the same
+`list_secrets` (names, keys, and which machines open each file), `set_secret`,
+`delete_secret` (with `host` for one machine or `module` for a fleet module's
+machines), `reencrypt_secrets`; no tool reads a value back. They call the same
 code as the web UI, including the check rules for commit and push, which MCP
 clients cannot override. Writes and restores need the `base_hash` from
 `read_file`, so a client never overwrites an edit it has not seen.
@@ -1517,9 +1550,12 @@ option `fleet.modules.<name>.<option>` for each option it declares, and, under
   with it on every machine, for what JSON cannot say (a package as a value, a
   `let`); keep its settings under `lib.mkIf config.fleet.modules.<name>.enable`,
   as the file it starts from does.
-- **Delete** removes the folder and every `fleet.modules.<name>` setting in the
-  machines' `managed.json`, `modules/managed.json` and the other modules (one
-  can turn another on). Hand-written Nix that
+- **Secrets**: passwords and tokens only the machines with the module on get,
+  in `secrets/modules/<name>.json` (see [Secrets](#secrets)), with which
+  machines open them and **Re-encrypt** after one turned the module on or off.
+- **Delete** removes the folder, its secrets and every `fleet.modules.<name>`
+  setting in the machines' `managed.json`, `modules/managed.json` and the other
+  modules (one can turn another on). Hand-written Nix that
   still sets one fails the next check, which names the file.
 
 A machine's **Modules** tab has the same switches and a field per option: a

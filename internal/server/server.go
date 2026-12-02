@@ -280,7 +280,7 @@ func (s *Server) apiMux() *http.ServeMux {
 		return s.Svc.EditModule(r.PathValue("name"), in)
 	}))
 	api.HandleFunc("POST /api/modules/{name}/delete", post(func(r *http.Request, _ struct{}) (any, error) {
-		return s.Svc.DeleteModule(r.PathValue("name"))
+		return s.Svc.DeleteModule(r.Context(), r.PathValue("name"))
 	}))
 	api.HandleFunc("POST /api/hosts/{host}/settings", post(func(r *http.Request, in struct {
 		Path     []string
