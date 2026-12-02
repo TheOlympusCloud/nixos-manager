@@ -204,6 +204,10 @@ func (js *Jobs) modelFor(tree, key string) (*Model, *Job, error) {
 	if m := js.models[tree]; m != nil {
 		return m, nil, nil
 	}
+	if m := js.loadModel(tree); m != nil { // evaluated before a restart
+		js.keepModel(tree, m)
+		return m, nil, nil
+	}
 	for _, j := range js.jobs {
 		if j.Req.Kind == "model" && j.tree == tree && !j.finishedState() {
 			if key != "model:working" {
@@ -234,6 +238,7 @@ func (js *Jobs) RefreshModel(ctx context.Context) (*Job, error) {
 	js.mu.Lock()
 	js.retry = js.models[tree]
 	delete(js.models, tree)
+	js.forgetModel(tree)
 	js.mu.Unlock()
 	_, j, err := js.Model(ctx, "working")
 	if err == nil && j == nil {
@@ -311,6 +316,7 @@ func (js *Jobs) runModel(ctx context.Context, job *Job) error {
 		js.mu.Lock()
 		js.keepModel(job.tree, m)
 		js.mu.Unlock()
+		js.saveModel(m)
 	}()
 	src, cleanup, err := js.snapshot(ctx, job.tree)
 	if err != nil {

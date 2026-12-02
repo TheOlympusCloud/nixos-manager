@@ -31,8 +31,8 @@ type SystemEval struct {
 // evaluated as comin evaluates them: the flake at
 // git+file://<working copy>?rev=<commit>, so self.rev and its friends are
 // the ones the machine sees. A commit never changes, so a result is kept;
-// a failure only for systemRetry.
-// shortcut: results are kept in memory only; after a restart each deployed commit is evaluated again.
+// a failure only for systemRetry. The results are also kept over a restart
+// (PersistEvaluations).
 func (js *Jobs) ExpectedSystems(commit string, hosts []string) map[string]SystemEval {
 	out := map[string]SystemEval{}
 	if !reportSHA.MatchString(commit) {
@@ -69,6 +69,7 @@ func (js *Jobs) evaluating(commit, host string) bool {
 // in the fleet model, a machine that does not evaluate is a result, not a
 // failed job.
 func (js *Jobs) runSystems(ctx context.Context, job *Job) error {
+	defer js.saveSystems()
 	ref := (&url.URL{Scheme: "git+file", Path: js.Repo.Dir, RawQuery: "rev=" + job.tree}).String()
 	for _, h := range job.Req.Hosts {
 		fmt.Fprintf(job, "Evaluating the system of %s at %.7s…\n", h, job.tree)

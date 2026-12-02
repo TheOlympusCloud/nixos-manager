@@ -145,6 +145,10 @@ func run() error {
 	if err := svc.Jobs.PersistMode(filepath.Join(data, "mode.json")); err != nil { // light mode, set in Settings
 		return err
 	}
+	// The fleet's evaluations, so a restart does not evaluate every machine again.
+	if err := svc.Jobs.PersistEvaluations(filepath.Join(data, "evaluations")); err != nil {
+		return err
+	}
 	svc.Jobs.GCRoots = filepath.Join(data, "gcroots") // each machine's last system a check built
 	svc.Jobs.EvalOnly = !checkBuild
 	if svc.ISOs, err = core.OpenISOs(filepath.Join(data, "isos"), svc.Jobs); err != nil {
