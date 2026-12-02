@@ -528,16 +528,45 @@ func TestModuleSecrets(t *testing.T) {
 		t.Fatalf("still stale: %+v", st)
 	}
 
-	// A machine that does not evaluate (hades) keeps what it had.
-	on = map[string][]string{"ares": {"bsc"}}
+	// A machine that does not evaluate (hades) keeps what it had, and the status
+	// says it is not known rather than off.
+	on = map[string][]string{"ares": {"bsc"}, "hades": nil}
+	st = must[SecretsStatus](t)(s.Status(ctx))
+	if f := secretFileIn(st, p); !f.Stale || !slices.Equal(f.Machines, []string{"hades"}) || !slices.Equal(f.EnabledOn, []string{"ares"}) || !slices.Equal(f.Unknown, []string{"hades"}) {
+		t.Fatalf("%+v", f)
+	}
 	ok(t, s.Reencrypt(ctx))
 	for name, m := range map[string]*Secrets{"ares": ares, "hades": hades} {
 		if _, opened := canOpen(t, m, p, "bsc-password"); !opened {
 			t.Fatalf("%s cannot open it", name)
 		}
 	}
+	if f := secretFileIn(must[SecretsStatus](t)(s.Status(ctx)), p); f.Stale || !slices.Equal(f.Machines, []string{"ares", "hades"}) || !slices.Equal(f.Unknown, []string{"hades"}) {
+		t.Fatalf("after Re-encrypt %+v", f)
+	}
 	if v := must[string](t)(s.Reveal(ctx, "module:bsc", "bsc-password")); v != "correct horse" {
 		t.Fatalf("value %q", v)
+	}
+
+	// A machine no longer in the fleet (hades, its key still approved) turns nothing on.
+	on = map[string][]string{"ares": {"bsc"}}
+	if f := secretFileIn(must[SecretsStatus](t)(s.Status(ctx)), p); !f.Stale || len(f.Unknown) != 0 {
+		t.Fatalf("%+v", f)
+	}
+	ok(t, s.Reencrypt(ctx))
+	if _, opened := canOpen(t, hades, p, "bsc-password"); opened {
+		t.Fatal("a machine that left the fleet keeps a module's secrets")
+	}
+
+	// When the fleet does not evaluate nothing is judged, and no module secret is written.
+	on = nil
+	if f := secretFileIn(must[SecretsStatus](t)(s.Status(ctx)), p); f.Stale || f.EnabledOn != nil || f.Unknown != nil {
+		t.Fatalf("judged without an evaluation %+v", f)
+	}
+	isErr(t, s.Set(ctx, "module:bsc", "other", "v"), ErrConflict)
+	ok(t, s.Reencrypt(ctx))
+	if _, opened := canOpen(t, ares, p, "bsc-password"); !opened {
+		t.Fatal("Re-encrypt without an evaluation dropped ares")
 	}
 
 	// While the working copy is being evaluated nothing is judged stale.
@@ -587,7 +616,15 @@ func TestJobsModulesOn(t *testing.T) {
 	}})
 	s.Jobs.mu.Unlock()
 	on := must[map[string][]string](t)(s.Jobs.ModulesOn(ctx, false))
-	if !reflect.DeepEqual(on, map[string][]string{"ares": {"bsc"}, "hades": {}}) {
+	if !reflect.DeepEqual(on, map[string][]string{"ares": {"bsc"}, "hades": {}, "broken": nil}) || on["broken"] != nil || on["hades"] == nil {
+		t.Fatalf("%v", on)
+	}
+
+	// A fleet that does not evaluate says nothing.
+	s.Jobs.mu.Lock()
+	s.Jobs.keepModel(tree, &Model{Error: "flake.nix: syntax error"})
+	s.Jobs.mu.Unlock()
+	if on := must[map[string][]string](t)(s.Jobs.ModulesOn(ctx, false)); on != nil {
 		t.Fatalf("%v", on)
 	}
 }

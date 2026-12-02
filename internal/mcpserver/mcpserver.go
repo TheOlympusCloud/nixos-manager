@@ -548,7 +548,7 @@ func New(svc *core.Service, version string, scope auth.Scope) *mcp.Server {
 	})
 
 	if svc.Secrets != nil {
-		tool(s, "list_secrets", "The fleet's secrets, kept with sops-nix: this server's age key, each machine's approved key (from its SSH host key; a machine without one gets no secrets; a person approves keys in Settings → Secrets, and proposed lists keys in secrets/hosts/ waiting for that), and the names in secrets/common.json (every machine with a key), secrets/hosts/<machine>.json and secrets/modules/<module>.json (the machines that turn that fleet module on), never a value. Each file has machines, the approved machines that can open it; a module's file also has enabledOn, the approved machines that turn the module on (null while the working copy is evaluated). stale: re-encrypting is needed (reencrypt_secrets), e.g. after a machine turned a module on or off.", func(ctx context.Context, in struct {
+		tool(s, "list_secrets", "The fleet's secrets, kept with sops-nix: this server's age key, each machine's approved key (from its SSH host key; a machine without one gets no secrets; a person approves keys in Settings → Secrets, and proposed lists keys in secrets/hosts/ waiting for that), and the names in secrets/common.json (every machine with a key), secrets/hosts/<machine>.json and secrets/modules/<module>.json (the machines that turn that fleet module on), never a value. Each file has machines, the approved machines that can open it; a module's file also has enabledOn, the approved machines that turn the module on, and unknown, those that did not evaluate and keep what they had (both null while the working copy is evaluated, or when it does not evaluate). stale: re-encrypting is needed (reencrypt_secrets), e.g. after a machine turned a module on or off.", func(ctx context.Context, in struct {
 			Module string `json:"module,omitempty" jsonschema:"only this fleet module's file"`
 		}) (core.SecretsStatus, error) {
 			st, err := svc.Secrets.Status(ctx)
@@ -557,7 +557,7 @@ func New(svc *core.Service, version string, scope auth.Scope) *mcp.Server {
 			}
 			return st, err
 		})
-		tool(s, "set_secret", "Add or replace a secret, encrypted before it is written: for every machine with a key (no host or module), one machine (host), or the machines that turn a fleet module on (module: secrets/modules/<module>.json, after the working copy's evaluation; a name belongs to one module, and a machine's own value, then a module's, wins over common.json's). It is a change in the working copy, like any other: run_check, commit and push deploy it. Values are never shown back over MCP.", func(ctx context.Context, in struct {
+		tool(s, "set_secret", "Add or replace a secret, encrypted before it is written: for every machine with a key (no host or module), one machine (host), or the machines that turn a fleet module on (module: secrets/modules/<module>.json, after the working copy's evaluation, refused while it does not evaluate; a name belongs to one module, and a machine's own value, then a module's, wins over common.json's). It is a change in the working copy, like any other: run_check, commit and push deploy it. Values are never shown back over MCP.", func(ctx context.Context, in struct {
 			secretIn
 			Value string `json:"value" jsonschema:"the value, text up to 64 KiB"`
 		}) (done, error) {

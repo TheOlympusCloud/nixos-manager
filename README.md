@@ -1085,7 +1085,9 @@ secrets/modules/<module>.json  what the machines that turn that fleet module on 
   machine that turned it on deploys without the secret, and one that turned it
   off keeps being able to open the file, though it no longer gets the secret;
   change a value it should not know. A machine that does not evaluate keeps
-  what it had. Deleting the module deletes its secrets.
+  what it had, and the file says so; one no longer in the flake loses them.
+  While the fleet does not evaluate at all, nothing changes and a module's
+  secret cannot be written. Deleting the module deletes its secrets.
 - **Re-encrypt** appears when a file, `.sops.yaml` or a `.pub` does not match
   the approved keys, after it changed outside this page (a pull, an edit in
   Code), or when a machine turned a fleet module with secrets on or off. A file

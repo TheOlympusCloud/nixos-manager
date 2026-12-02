@@ -56,8 +56,10 @@ type Secrets struct {
 	// The tools, from PATH unless set to a path.
 	Sops, AgeKeygen, SSHToAge string
 	// ModulesOn is, from the working copy's evaluation, the fleet modules each
-	// machine that evaluated turns on: who gets secrets/modules/<module>.json.
-	// nil (or wait false while it evaluates): not known. nil turns module secrets off.
+	// machine turns on: who gets secrets/modules/<module>.json. A machine that
+	// did not evaluate maps to nil; one not in the map is not in the fleet. A
+	// nil map (the fleet does not evaluate, or without wait while it is
+	// evaluated) knows nothing. nil turns module secrets off.
 	ModulesOn func(ctx context.Context, wait bool) (map[string][]string, error)
 
 	mu        sync.Mutex // the key file
@@ -103,9 +105,12 @@ type SecretFile struct {
 	// EnabledOn, for a module's file, are the approved machines that turn the
 	// module on, as the working copy evaluates; null while it is evaluated.
 	EnabledOn []string `json:"enabledOn"`
-	Stale     bool     `json:"stale"`  // encrypted for other keys than it should be
-	Locked    bool     `json:"locked"` // this server's key cannot open it
-	Error     string   `json:"error,omitempty"`
+	// Unknown, for a module's file, are the approved machines that did not
+	// evaluate: they keep what they had (null while it is evaluated).
+	Unknown []string `json:"unknown"`
+	Stale   bool     `json:"stale"`  // encrypted for other keys than it should be
+	Locked  bool     `json:"locked"` // this server's key cannot open it
+	Error   string   `json:"error,omitempty"`
 }
 
 func secretsFile(host string) string {
@@ -290,16 +295,21 @@ func (s *Secrets) proposed(ctx context.Context, st secretsState) []SecretMachine
 type secretsState struct {
 	admin    string
 	machines []SecretMachine
-	on       map[string][]string // ModulesOn's; nil: not known
+	on       map[string][]string // ModulesOn's
 	had      map[string][]string // each module file's recipients now, by path
 }
 
-// modulesOn asks ModulesOn, before Repo.mu: the evaluation takes it.
+// modulesOn asks ModulesOn, before Repo.mu: the evaluation takes it. Without
+// wait, not knowing is fine (module files keep what they have), an error too.
 func (s *Secrets) modulesOn(ctx context.Context, wait bool) (map[string][]string, error) {
 	if s.ModulesOn == nil {
 		return nil, nil
 	}
-	return s.ModulesOn(ctx, wait)
+	on, err := s.ModulesOn(ctx, wait)
+	if !wait {
+		return on, nil
+	}
+	return on, err
 }
 
 func (s *Secrets) state(ctx context.Context, on map[string][]string) (secretsState, error) {
@@ -350,7 +360,7 @@ func (st secretsState) recipients(host string) []string {
 	for _, m := range st.machines {
 		gets := host == "" || m.Name == host
 		if isMod {
-			mods, known := st.on[m.Name]
+			mods, known := st.modulesOf(m.Name)
 			gets = known && slices.Contains(mods, mod) || !known && slices.Contains(st.had[secretsFile(host)], m.Recipient)
 		}
 		if gets && m.Recipient != "" {
@@ -361,15 +371,28 @@ func (st secretsState) recipients(host string) []string {
 	return slices.Compact(out)
 }
 
-// enabledOn are the approved machines whose evaluation turns the module on.
-func (st secretsState) enabledOn(mod string) []string {
-	out := []string{}
+// modulesOf is what the evaluation says a machine turns on; not known when
+// nothing evaluated or the machine did not. One not in the fleet turns nothing on.
+func (st secretsState) modulesOf(name string) (mods []string, known bool) {
+	if st.on == nil {
+		return nil, false
+	}
+	mods, in := st.on[name]
+	return mods, !in || mods != nil
+}
+
+// enabledOn are the approved machines whose evaluation turns the module on,
+// and those whose evaluation is not known.
+func (st secretsState) enabledOn(mod string) (on, unknown []string) {
+	on, unknown = []string{}, []string{}
 	for _, m := range st.machines {
-		if slices.Contains(st.on[m.Name], mod) {
-			out = append(out, m.Name)
+		if mods, known := st.modulesOf(m.Name); !known {
+			unknown = append(unknown, m.Name)
+		} else if slices.Contains(mods, mod) {
+			on = append(on, m.Name)
 		}
 	}
-	return out
+	return on, unknown
 }
 
 // named are the approved machines whose key is one of these recipients.
@@ -646,7 +669,7 @@ func (s *Secrets) Status(ctx context.Context) (SecretsStatus, error) {
 		if mod, ok := strings.CutPrefix(f.Host, ModulePrefix); ok {
 			f.Module = mod
 			if on != nil {
-				f.EnabledOn = st.enabledOn(mod)
+				f.EnabledOn, f.Unknown = st.enabledOn(mod)
 			}
 		}
 		b, err := s.Repo.root.ReadFile(p)
@@ -682,10 +705,7 @@ func (s *Secrets) SetMachineKey(ctx context.Context, host, key string) (SecretMa
 	if _, err := parseHostKey(key); err != nil {
 		return SecretMachine{}, err
 	}
-	on, err := s.modulesOn(ctx, false)
-	if err != nil {
-		return SecretMachine{}, err
-	}
+	on, _ := s.modulesOn(ctx, false)
 	s.Repo.mu.Lock()
 	defer s.Repo.mu.Unlock()
 	st, err := s.state(ctx, on)
@@ -729,10 +749,7 @@ func (s *Secrets) setTrusted(host, key string) error {
 // RemoveMachineKey removes a machine's key and its own secrets; common.json
 // is encrypted again without it, with a new data key.
 func (s *Secrets) RemoveMachineKey(ctx context.Context, host string) error {
-	on, err := s.modulesOn(ctx, false)
-	if err != nil {
-		return err
-	}
+	on, _ := s.modulesOn(ctx, false)
 	s.Repo.mu.Lock()
 	defer s.Repo.mu.Unlock()
 	st, err := s.state(ctx, on)
@@ -790,8 +807,10 @@ func (s *Secrets) update(ctx context.Context, hosts []string, edit func(host str
 	w := writes{}
 	for _, h := range hosts {
 		switch {
-		case isModule(h) && on == nil:
+		case isModule(h) && s.ModulesOn == nil:
 			return errorf(ErrInvalid, "a fleet module's secrets need the fleet's evaluation, which this server does not do")
+		case isModule(h) && on == nil:
+			return errorf(ErrConflict, "the working copy does not evaluate, so which machines turn %s on is not known: fix the evaluation first", strings.TrimPrefix(h, ModulePrefix))
 		case !st.owns(h):
 			return errorf(ErrInvalid, "%s has no key yet: add its SSH host key first", h)
 		}
@@ -936,8 +955,8 @@ func (s *Secrets) DropModule(ctx context.Context, name string) error {
 }
 
 // ModulesOn is, from the working copy's evaluation, the fleet modules each
-// machine that evaluated turns on (Secrets.ModulesOn). Without wait it is nil
-// while the working copy is evaluated.
+// machine turns on, nil for one that did not evaluate (Secrets.ModulesOn). It
+// is nil when the fleet does not evaluate, and without wait while it is evaluated.
 func (js *Jobs) ModulesOn(ctx context.Context, wait bool) (map[string][]string, error) {
 	for range 3 { // the working copy can move on while it is evaluated
 		m, j, err := js.Model(ctx, "working")
@@ -945,8 +964,12 @@ func (js *Jobs) ModulesOn(ctx context.Context, wait bool) (map[string][]string, 
 			return nil, err
 		}
 		if m != nil {
+			if m.Error != "" { // no machine evaluated: nothing is known
+				return nil, nil
+			}
 			on := map[string][]string{}
 			for _, h := range m.Hosts {
+				on[h.Name] = nil // did not evaluate
 				if h.Error == "" {
 					on[h.Name] = []string{}
 					for _, mod := range h.Modules {
