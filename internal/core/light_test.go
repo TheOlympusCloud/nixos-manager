@@ -56,6 +56,16 @@ func TestLightModeCommitsAndPushesWithoutACheck(t *testing.T) {
 		t.Fatalf("origin/main is %s, want %s", got, sha)
 	}
 
+	// PushChecked goes through once the commit passed a check, with nothing staged.
+	write(t, s.Repo, "c.nix", "{ }\n")
+	ok(t, s.Stage(ctx, nil))
+	checked := must[string](t)(s.Commit(token, "feat: c", false))
+	ok(t, passCheck(t, s))
+	must[string](t)(s.PushChecked(ctx))
+	if got := strings.TrimSpace(gitOut(t, s.Repo.Dir, "rev-parse", "origin/main")); got != checked {
+		t.Fatalf("origin/main is %s, want the checked %s", got, checked)
+	}
+
 	// A file that does not parse is refused, named in Nix's error; a deleted one is not parsed.
 	write(t, s.Repo, "hosts/web/default.nix", "{ syntax-error\n")
 	ok(t, s.Repo.Delete("a.nix"))

@@ -53,6 +53,22 @@ export async function pullOrPush(kind: 'pull' | 'push') {
       // 412: the commit to push was never checked as a whole, or not against what is pushed now; the server says which.
       if (!(kind === 'push' && e instanceof ApiError && e.status === 412)) throw e
       const why = e.message.charAt(0).toUpperCase() + e.message.slice(1)
+      if (full) {
+        // This push was to be checked here: offer the check, not an unchecked push.
+        const clean = !app.status?.files.length // with nothing staged or changed, the check is of the commit to push
+        const run = await confirmBox({
+          title: 'Check this push first',
+          message: clean
+            ? `${why}. Run the checks on it now; once they pass, push again with “Check this push here first”.`
+            : `${why}. The check runs on what is staged, and the working copy has changes: commit or discard them in Changes first.`,
+          ok: clean ? 'Run the checks' : 'Open Changes',
+        })
+        if (run) {
+          go('#/changes')
+          if (clean) void checkStaged()
+        }
+        return
+      }
       const force = await confirmBox({
         title: 'Push an unchecked commit?',
         message: `${why}. Pushed anyway, it deploys unchecked: a machine it changes may fail to build it.`,

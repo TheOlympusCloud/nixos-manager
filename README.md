@@ -621,8 +621,9 @@ which build their systems anyway:
   caught here. Nothing is evaluated or built.
 - **Push** needs no check, and its dialog skips the per-machine comparison,
   which evaluates the fleet. Tick **Check this push here first** to push one
-  commit the way full mode does: it must have passed a check (run the checks
-  with nothing staged or changed), and the dialog shows what each machine gets.
+  commit the way full mode does: it must have passed a check, and the dialog
+  shows what each machine gets. When it has not, the console offers to run the
+  checks on it (with nothing staged or changed); push again once they pass.
 - The push webhook fetches but checks nothing, and Health no longer flags the
   last commit of the branch for missing a check. Forgejo gets no commit status.
 - Each machine validates the commit when comin pulls it: comin evaluates and
@@ -954,15 +955,14 @@ file. The next release no longer accepts it.
 
 `modules/report-deployments.nix` hooks comin's `postDeploymentCommand` and, on
 comin versions that have it, `postBuildCommand`, which also reports failed
-builds and commits that leave a machine unchanged. A failure carries the end of
-comin's log (`journalctl -u comin`, from Nix's last error on), since comin's own
-message only says which command failed. comin runs no command after an
-evaluation, so a timer, `nixos-manager-eval-check.timer`, asks it every 2
-minutes (`comin status --json`) whether its latest evaluation failed, and
-reports that commit once; a comin without `status --json` reports nothing
-there. Without it, a machine whose
+builds and commits that leave a machine unchanged. Without it, a machine whose
 configuration a commit does not change looks behind until a commit does change
-it. A systemd timer, `nixos-manager-heartbeat.timer`, sends the heartbeat. The
+it. A failure carries the end of comin's log (`journalctl -u comin`: the last
+40 lines Nix printed for that command), since comin's own message only says
+which command failed. comin runs no command after an evaluation, so a timer,
+`nixos-manager-eval-check.timer`, asks it every 2 minutes (`comin status
+--json`) whether its latest evaluation failed, and reports that commit once; a
+comin without `status --json` reports nothing there. A systemd timer, `nixos-manager-heartbeat.timer`, sends the heartbeat. The
 hook posts with `curl` to `/api/deployments/report`, does nothing without the
 token file, and never fails a deployment. Reports that cannot be delivered
 (nixos-manager is down, say) wait in order in
