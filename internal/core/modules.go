@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -330,10 +331,11 @@ func (s *Service) EditModule(name string, e ModuleEdit) (FleetModule, error) {
 	return s.Module(name)
 }
 
-// DeleteModule removes a module's folder, and turns it off where a managed
-// file turns it on: its fleet.modules.<name> settings go too. Hand-written Nix
-// that still sets them fails the next check, which names the file.
-func (s *Service) DeleteModule(name string) (ModuleDeleted, error) {
+// DeleteModule removes a module's folder and its secrets
+// (secrets/modules/<name>.json), and turns it off where a managed file turns
+// it on: its fleet.modules.<name> settings go too. Hand-written Nix that still
+// sets them fails the next check, which names the file.
+func (s *Service) DeleteModule(ctx context.Context, name string) (ModuleDeleted, error) {
 	p, err := managedPath(ModulePrefix + name)
 	if err != nil {
 		return ModuleDeleted{}, err
@@ -342,6 +344,14 @@ func (s *Service) DeleteModule(name string) (ModuleDeleted, error) {
 		return ModuleDeleted{}, errorf(ErrNotFound, "there is no module %s", name)
 	}
 	changed, err := s.forgetSetting([]string{"fleet", "modules", name}, ModulePrefix+name)
+	if err != nil {
+		return ModuleDeleted{}, err
+	}
+	if s.Secrets != nil {
+		err = s.Secrets.DropModule(ctx, name)
+	} else if sp := secretsFile(ModulePrefix + name); s.inRepo(sp) {
+		err = s.Delete(sp)
+	}
 	if err != nil {
 		return ModuleDeleted{}, err
 	}

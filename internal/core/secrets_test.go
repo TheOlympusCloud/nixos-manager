@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -451,5 +452,164 @@ func TestSecretsEncryptRefusesPlainValues(t *testing.T) {
 	admin := must[string](t)(s.key(ctx))
 	if _, err := s.encrypt(ctx, map[string]string{"pass_unencrypted": "plain"}, []string{admin}); err == nil || !strings.Contains(err.Error(), "did not encrypt") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// modulesOn is what the fleet's evaluation says each machine turns on; tests change it.
+func modulesOn(s *Secrets, on *map[string][]string) {
+	s.ModulesOn = func(context.Context, bool) (map[string][]string, error) { return *on, nil }
+}
+
+func secretFileIn(st SecretsStatus, p string) SecretFile {
+	for _, f := range st.Files {
+		if f.Path == p {
+			return f
+		}
+	}
+	return SecretFile{}
+}
+
+// A fleet module's secrets (secrets/modules/<module>.json) are encrypted for
+// this server and the machines whose evaluation turns the module on. A machine
+// turning it on or off makes the file stale until Re-encrypt; one that does not
+// evaluate keeps what it had.
+func TestModuleSecrets(t *testing.T) {
+	s, tools := newSecrets(t)
+	ctx := context.Background()
+	on := map[string][]string{"ares": {"bsc"}, "hades": {}}
+	modulesOn(s, &on)
+	aresPub, aresPriv := fakesops.HostKey(t)
+	hadesPub, hadesPriv := fakesops.HostKey(t)
+	aresKey := must[SecretMachine](t)(s.SetMachineKey(ctx, "ares", aresPub))
+	hadesKey := must[SecretMachine](t)(s.SetMachineKey(ctx, "hades", hadesPub))
+	ares := asMachine(s, fakesops.MachineIdentity(t, tools, aresPriv))
+	hades := asMachine(s, fakesops.MachineIdentity(t, tools, hadesPriv))
+	const p = "secrets/modules/bsc.json"
+
+	isErr(t, s.Set(ctx, "module:bsc", "bsc-password", "pw"), ErrNotFound) // no module bsc
+	write(t, s.Repo, "modules/fleet/bsc/managed.json", "{}\n")
+	ok(t, s.Set(ctx, "module:bsc", "bsc-password", "correct horse"))
+	noPlaintext(t, "correct horse", s.Repo.Dir, filepath.Dir(s.KeyFile))
+	if v, opened := canOpen(t, ares, p, "bsc-password"); !opened || v != "correct horse" {
+		t.Fatal("ares, which turns bsc on, cannot open it")
+	}
+	if _, opened := canOpen(t, hades, p, "bsc-password"); opened {
+		t.Fatal("hades opens bsc's secrets without the module")
+	}
+	conf, _, _ := s.Repo.Read(".sops.yaml")
+	rule := conf[strings.Index(conf, `'^secrets/modules/bsc\.json$'`):]
+	if !strings.Contains(rule, "- "+aresKey.Recipient+" # ares\n") || strings.Contains(rule, hadesKey.Recipient) {
+		t.Fatalf(".sops.yaml's rule for bsc:\n%s", conf)
+	}
+	st := must[SecretsStatus](t)(s.Status(ctx))
+	f := secretFileIn(st, p)
+	if f.Host != "module:bsc" || f.Module != "bsc" || !slices.Equal(f.Names, []string{"bsc-password"}) ||
+		!slices.Equal(f.Machines, []string{"ares"}) || !slices.Equal(f.EnabledOn, []string{"ares"}) || f.Stale || st.Stale {
+		t.Fatalf("%+v", st)
+	}
+	if c := secretFileIn(st, CommonSecrets); c.Path != "" || st.Files[0].Path != p {
+		t.Fatalf("files %+v", st.Files)
+	}
+
+	// hades turns bsc on and ares off: stale until Re-encrypt, which swaps them.
+	on = map[string][]string{"ares": {}, "hades": {"bsc", "other"}}
+	st = must[SecretsStatus](t)(s.Status(ctx))
+	if f := secretFileIn(st, p); !f.Stale || !st.Stale || !slices.Equal(f.Machines, []string{"ares"}) || !slices.Equal(f.EnabledOn, []string{"hades"}) {
+		t.Fatalf("%+v", st)
+	}
+	ok(t, s.Reencrypt(ctx))
+	if _, opened := canOpen(t, hades, p, "bsc-password"); !opened {
+		t.Fatal("hades cannot open it after turning bsc on")
+	}
+	if _, opened := canOpen(t, ares, p, "bsc-password"); opened {
+		t.Fatal("ares still opens it after turning bsc off")
+	}
+	if st := must[SecretsStatus](t)(s.Status(ctx)); st.Stale {
+		t.Fatalf("still stale: %+v", st)
+	}
+
+	// A machine that does not evaluate (hades) keeps what it had.
+	on = map[string][]string{"ares": {"bsc"}}
+	ok(t, s.Reencrypt(ctx))
+	for name, m := range map[string]*Secrets{"ares": ares, "hades": hades} {
+		if _, opened := canOpen(t, m, p, "bsc-password"); !opened {
+			t.Fatalf("%s cannot open it", name)
+		}
+	}
+	if v := must[string](t)(s.Reveal(ctx, "module:bsc", "bsc-password")); v != "correct horse" {
+		t.Fatalf("value %q", v)
+	}
+
+	// While the working copy is being evaluated nothing is judged stale.
+	on = map[string][]string{"ares": {}, "hades": {}}
+	s.ModulesOn = func(_ context.Context, wait bool) (map[string][]string, error) {
+		if wait {
+			return on, nil
+		}
+		return nil, nil
+	}
+	if st := must[SecretsStatus](t)(s.Status(ctx)); st.Stale || secretFileIn(st, p).EnabledOn != nil {
+		t.Fatalf("judged before the evaluation: %+v", st)
+	}
+
+	// A name is one module's; common and machine files may have it too (they win over it on the machine).
+	write(t, s.Repo, "modules/fleet/print/managed.json", "{}\n")
+	isErr(t, s.Set(ctx, "module:print", "bsc-password", "x"), ErrConflict)
+	ok(t, s.Set(ctx, "", "bsc-password", "common"))
+	for _, host := range []string{"module:", "module:Bad!", "module:../x"} {
+		isErr(t, s.Set(ctx, host, "x", "v"), ErrInvalid)
+	}
+
+	ok(t, s.Delete(ctx, "module:bsc", "bsc-password"))
+	if _, _, err := s.Repo.Read(p); err == nil {
+		t.Fatal("an empty module file was kept")
+	}
+	if conf, _, _ := s.Repo.Read(".sops.yaml"); strings.Contains(conf, "modules") {
+		t.Fatalf(".sops.yaml keeps the rule of a deleted file:\n%s", conf)
+	}
+	isErr(t, s.Delete(ctx, "module:bsc", "bsc-password"), ErrNotFound)
+
+	// Without the fleet's evaluation there are no module secrets.
+	s.ModulesOn = nil
+	isErr(t, s.Set(ctx, "module:bsc", "x", "v"), ErrInvalid)
+}
+
+// The working copy's evaluation gives, for each machine that evaluated, the fleet modules it turns on.
+func TestJobsModulesOn(t *testing.T) {
+	s := newService(t)
+	ctx := context.Background()
+	tree := must[string](t)(s.Repo.WorkingTree(ctx))
+	s.Jobs.mu.Lock()
+	s.Jobs.keepModel(tree, &Model{Hosts: []Host{
+		{Name: "ares", Modules: []HostModule{{Name: "bsc", Enable: true}, {Name: "media"}}},
+		{Name: "hades", Modules: []HostModule{{Name: "bsc"}}},
+		{Name: "broken", Error: "boom", Modules: []HostModule{{Name: "bsc", Enable: true}}},
+	}})
+	s.Jobs.mu.Unlock()
+	on := must[map[string][]string](t)(s.Jobs.ModulesOn(ctx, false))
+	if !reflect.DeepEqual(on, map[string][]string{"ares": {"bsc"}, "hades": {}}) {
+		t.Fatalf("%v", on)
+	}
+}
+
+// Deleting a fleet module deletes its secrets, with their rule in .sops.yaml.
+func TestDeleteModuleDropsItsSecrets(t *testing.T) {
+	sec, _ := newSecrets(t)
+	svc := NewService(sec.Repo)
+	svc.Secrets = sec
+	on := map[string][]string{}
+	modulesOn(sec, &on)
+	ctx := context.Background()
+	must[FleetModule](t)(svc.CreateModule("bsc", ""))
+	ok(t, sec.Set(ctx, "module:bsc", "bsc-password", "pw"))
+	must[ModuleDeleted](t)(svc.DeleteModule(ctx, "bsc"))
+	if _, _, err := sec.Repo.Read("secrets/modules/bsc.json"); err == nil {
+		t.Fatal("the module's secrets were kept")
+	}
+	if conf, _, _ := sec.Repo.Read(".sops.yaml"); strings.Contains(conf, "modules") {
+		t.Fatalf(".sops.yaml keeps the rule:\n%s", conf)
+	}
+	if st := must[SecretsStatus](t)(sec.Status(ctx)); st.Stale {
+		t.Fatalf("stale after deleting the module: %+v", st)
 	}
 }

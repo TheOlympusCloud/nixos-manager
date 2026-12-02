@@ -14,9 +14,11 @@ import (
 
 	"github.com/TheOlympusCloud/nixos-manager/internal/auth"
 	"github.com/TheOlympusCloud/nixos-manager/internal/core"
+	"github.com/TheOlympusCloud/nixos-manager/internal/fakesops"
 )
 
 func TestMain(m *testing.M) {
+	fakesops.Main() // when a test runs this binary as sops, age-keygen or ssh-to-age
 	os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	os.Unsetenv("GIT_CONFIG_COUNT")
@@ -262,6 +264,58 @@ func TestFleetModuleTools(t *testing.T) {
 	call(t, cs, "delete_module", map[string]any{"name": "media"}, &d)
 	if d.Path != "modules/fleet/media/managed.json" {
 		t.Fatalf("deleted %+v", d)
+	}
+}
+
+// A fleet module's secrets over MCP: set_secret with module encrypts them for
+// the machines that turn it on, list_secrets names those, and reencrypt_secrets
+// follows another machine turning it on. No result holds the value.
+func TestModuleSecretTools(t *testing.T) {
+	cs, svc := session(t)
+	tools := fakesops.Tools(t)
+	sec := svc.Secrets
+	sec.Sops, sec.AgeKeygen, sec.SSHToAge = tools.Sops, tools.AgeKeygen, tools.SSHToAge
+	on := map[string][]string{"ares": {"bsc"}, "hades": {}}
+	sec.ModulesOn = func(context.Context, bool) (map[string][]string, error) { return on, nil }
+	for _, h := range []string{"ares", "hades"} {
+		pub, _ := fakesops.HostKey(t)
+		if _, err := sec.SetMachineKey(context.Background(), h, pub); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call(t, cs, "create_module", map[string]any{"name": "bsc"}, nil)
+	const value = "correct horse battery"
+	if res := call(t, cs, "set_secret", map[string]any{"name": "bsc-password", "value": value, "module": "bsc"}, nil); res.IsError {
+		t.Fatal(text(res))
+	}
+	list := func() (core.SecretsStatus, string) {
+		var st core.SecretsStatus
+		res := call(t, cs, "list_secrets", map[string]any{"module": "bsc"}, &st)
+		return st, text(res)
+	}
+	st, raw := list()
+	if len(st.Files) != 1 || st.Files[0].Path != "secrets/modules/bsc.json" || !slices.Equal(st.Files[0].Machines, []string{"ares"}) ||
+		!slices.Equal(st.Files[0].EnabledOn, []string{"ares"}) || st.Stale || strings.Contains(raw, value) {
+		t.Fatalf("listed %s", raw)
+	}
+	on = map[string][]string{"ares": {"bsc"}, "hades": {"bsc"}}
+	if st, _ := list(); !st.Stale || !st.Files[0].Stale {
+		t.Fatalf("not stale after hades turned bsc on: %+v", st)
+	}
+	if res := call(t, cs, "reencrypt_secrets", map[string]any{}, nil); res.IsError {
+		t.Fatal(text(res))
+	}
+	if st, _ := list(); st.Stale || !slices.Equal(st.Files[0].Machines, []string{"ares", "hades"}) {
+		t.Fatalf("after reencrypt_secrets: %+v", st)
+	}
+	if res := call(t, cs, "set_secret", map[string]any{"name": "x", "value": "v", "module": "bsc", "host": "ares"}, nil); !res.IsError {
+		t.Fatal("host and module both accepted")
+	}
+	if res := call(t, cs, "delete_secret", map[string]any{"name": "bsc-password", "module": "bsc"}, nil); res.IsError {
+		t.Fatal(text(res))
+	}
+	if st, _ := list(); len(st.Files) != 0 {
+		t.Fatalf("after delete_secret: %+v", st.Files)
 	}
 }
 
