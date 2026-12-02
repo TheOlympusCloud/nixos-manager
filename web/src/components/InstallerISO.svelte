@@ -2,9 +2,9 @@
   import { onMount } from 'svelte'
   import { api, type ISO, type SecretsStatus } from '../lib/api'
   import { frame } from '../lib/ascii'
-  import { fleet } from '../lib/fleet.svelte'
+  import { fleet, updateReportModule } from '../lib/fleet.svelte'
   import { bytes } from '../lib/format'
-  import { flashCommand, isoBuilding, isoState } from '../lib/iso'
+  import { flashCommand, isoBuilding, isoState, reportReadiness } from '../lib/iso'
   import { refreshJobs } from '../lib/state.svelte'
   import { ago, copyText } from '../lib/util'
   import Icon from './Icon.svelte'
@@ -27,6 +27,8 @@
   let copied = $state('')
 
   const hosts = $derived(fleet.model?.hosts.map((h) => h.name) ?? [])
+  // Whether the picked machine reports to Deployments once installed: it gets what the repository has.
+  const reports = $derived(reportReadiness(fleet.model?.hosts.find((h) => h.name === host)))
   const shown = $derived(isos?.find((i) => i.id === chosen && i.state === 'ready') ?? isos?.find((i) => i.state === 'ready') ?? null)
   const show = (e: unknown) => (error = e instanceof Error ? e.message : String(e))
 
@@ -100,6 +102,13 @@
     <span class="muted">or</span>
     <button type="button" onclick={onnew}><Icon name="plus" /> New machine</button>
   </form>
+  {#if reports}
+    <p class="warn small" role="note">
+      <Icon name="alert" />
+      {reports.text}
+      {#if reports.fix}<button type="button" class="small" onclick={() => updateReportModule()}><Icon name="refresh" /> Update the report module</button> then commit and push it before you build.{/if}
+    </p>
+  {/if}
   <p class="muted small">
     It installs the machine as it is pushed: commit and push a new one in <a href="#/changes">Changes</a> before you build its ISO. A build runs apart from the checks; the
     last 3 ISOs are kept.

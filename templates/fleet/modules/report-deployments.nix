@@ -66,6 +66,13 @@ in
       example = null;
       description = "Hours without a report after which nixos-manager flags this machine as silent. null for a machine that is often off, like a laptop: it is never flagged.";
     };
+    version = lib.mkOption {
+      type = lib.types.int;
+      default = 2;
+      readOnly = true;
+      internal = true;
+      description = "What this module sends, so nixos-manager can offer a newer one: 2 adds the end of comin's log to a failure and reports commits comin cannot evaluate. Copies without this option send deployments, builds and heartbeats only.";
+    };
   };
 
   config = lib.mkIf (cfg.url != null) {

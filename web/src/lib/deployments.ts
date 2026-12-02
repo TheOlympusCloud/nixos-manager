@@ -1,5 +1,5 @@
 // Deployments as comin reports them: wording, the rollout picture and the setup commands.
-import type { Commit, DeployOverview, DeployState, MachineDeployment } from './api'
+import type { Commit, DeployOverview, DeployState, MachineDeployment, ReportModuleUpdate } from './api'
 import { ago } from './util'
 
 export const short = (sha?: string) => (sha ?? '').slice(0, 7)
@@ -114,6 +114,24 @@ export function pollInterval(ov: DeployOverview | null, now = Date.now()): numbe
 export function forgetQuestion(m: MachineDeployment): string {
   const n = m.reports.length
   return `Delete ${n === 1 ? 'the deployment report' : `the ${n} deployment reports`} of ${m.host}? If it still runs comin and reports again, it comes back.`
+}
+
+/** What Update the report module did, and what is left. */
+export function reportUpdateText(u: ReportModuleUpdate): string {
+  const and = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}` : xs[0])
+  const one = (xs: string[], a: string, b: string) => (xs.length === 1 ? a : b)
+  const changed = u.files.length + u.machines.length + u.addressed.length > 0
+  return [
+    u.files.length ? `Wrote ${and(u.files)}.` : 'The report module was already this release’s.',
+    u.machines.length ? `${and(u.machines)} ${one(u.machines, 'loads', 'load')} it now, from a custom.nix next to ${one(u.machines, 'its', 'their')} managed.json.` : '',
+    u.addressed.length ? `${and(u.addressed)} ${one(u.addressed, 'reports', 'report')} to ${u.url} now, set in ${one(u.addressed, 'its', 'their')} managed.json.` : '',
+    u.url ? '' : 'No machine reports yet and this page’s address is not one the machines reach: set fleet.deployReport.url as Deployments → Setup shows.',
+    u.byHand.length ? `${and(u.byHand)} ${one(u.byHand, 'needs', 'need')} a file of yours changed: an import of modules/report-deployments.nix, or fleet.deployReport.url.` : '',
+    u.notEvaluated.length ? `${and(u.notEvaluated)} did not evaluate: update again once ${one(u.notEvaluated, 'it does', 'they do')}.` : '',
+    changed ? 'Commit and push it: comin deploys it on every machine.' : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
 }
 
 /** The first lines of an error, for cards and table cells. */

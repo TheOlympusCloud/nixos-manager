@@ -149,6 +149,7 @@ func Insights(m *Model, deploys []MachineDeployment, origin string, tip *CommitC
 	out = append(out, releaseInsights(healthy, now)...)
 	out = append(out, inputEOL(m.Inputs, healthy, now)...)
 	out = append(out, deployInsights(m, deploys, now)...)
+	out = append(out, reportInsights(healthy)...)
 	out = append(out, cominInsights(healthy, origin)...)
 	out = append(out, tipInsights(tip)...)
 	slices.SortStableFunc(out, func(a, b Insight) int {
@@ -337,6 +338,47 @@ func tipInsights(tip *CommitCheck) []Insight {
 	return []Insight{in}
 }
 
+// reportInsights flag the machines comin deploys that load an older
+// deployment report module than this release's, none, or one without an
+// address, once the fleet reports at all (some machine has
+// fleet.deployReport.url).
+func reportInsights(hosts []Host) []Insight {
+	var old, none, silent []string
+	reporting := false
+	for _, h := range hosts {
+		reporting = reporting || h.Checks.ReportURL != ""
+		switch {
+		case !h.Checks.Comin:
+		case h.Checks.ReportModule == 0:
+			none = append(none, h.Name)
+		case h.Checks.ReportURL == "":
+			silent = append(silent, h.Name)
+		case h.Checks.ReportModule < reportModuleVersion:
+			old = append(old, h.Name)
+		}
+	}
+	if !reporting {
+		return nil
+	}
+	var out []Insight
+	if len(old) > 0 {
+		out = append(out, Insight{ID: "report-module-old", Severity: "warning", Hosts: old, Link: "#/deployments",
+			Title:  fmt.Sprintf("%s %s an older deployment report module", list(old), map[bool]string{true: "loads", false: "load"}[len(old) == 1]),
+			Detail: "It does not send what Nix said when a build fails, nor report a commit comin cannot evaluate, which then looks like a machine that is behind. Update the report module, then commit and push it: comin deploys it on every machine."})
+	}
+	if len(none) > 0 {
+		out = append(out, Insight{ID: "report-module-missing", Severity: "warning", Hosts: none, Link: "#/deployments",
+			Title:  fmt.Sprintf("%s %s not load the deployment report module", list(none), map[bool]string{true: "does", false: "do"}[len(none) == 1]),
+			Detail: "comin deploys them, but they never tell Deployments what they run or why a deployment failed. Update the report module: it has each of them load it, from a custom.nix next to its managed.json, and gives them the fleet's address; then commit and push. A machine with a custom.nix of its own needs the repository's modules/report-deployments.nix in that file's imports, by hand."})
+	}
+	if len(silent) > 0 {
+		out = append(out, Insight{ID: "report-no-url", Severity: "warning", Hosts: silent, Link: "#/deployments",
+			Title:  fmt.Sprintf("%s %s no address to report to", list(silent), map[bool]string{true: "has", false: "have"}[len(silent) == 1]),
+			Detail: "They load the deployment report module, but fleet.deployReport.url is not set on them, while other machines report: they tell Deployments nothing. Update the report module sets the fleet's address in their managed.json; then commit and push."})
+	}
+	return out
+}
+
 // sameRepo says whether a comin remote is the repository o.
 func sameRepo(remote string, o RemoteURL) bool {
 	c, err := ParseRemote(remote)
@@ -446,7 +488,7 @@ func deployInsights(m *Model, deploys []MachineDeployment, now time.Time) []Insi
 	if len(legacy) > 0 {
 		out = append(out, Insight{ID: "deploy-no-heartbeat", Severity: "info", Hosts: legacy, Link: "#/deployments",
 			Title:  fmt.Sprintf("%s %s no heartbeats", list(legacy), map[bool]string{true: "sends", false: "send"}[len(legacy) == 1]),
-			Detail: "Its report module only reports deployments, so a machine that stops while up to date shows only once a commit is 7 days late, and what it runs is not compared with its commit. Copy report-deployment.sh and report-deployments.nix from the starter fleet's modules into the repository's modules (README, Deployments)."})
+			Detail: "Its report module only reports deployments, so a machine that stops while up to date shows only once a commit is 7 days late, and what it runs is not compared with its commit. Update the report module (Health), then commit and push it."})
 	}
 	if reporting && len(never) > 0 {
 		out = append(out, Insight{ID: "deploy-never", Severity: "info", Hosts: never, Link: "#/deployments",

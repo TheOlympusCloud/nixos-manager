@@ -108,6 +108,7 @@ var tokenRoutes = map[string]auth.Scope{
 	"POST /api/hosts/{host}/settings": auth.ScopeEdit, "POST /api/machines": auth.ScopeEdit, "POST /api/jobs": auth.ScopeEdit,
 	"POST /api/hosts/{host}/package-overrides": auth.ScopeEdit, "POST /api/hosts/{host}/home": auth.ScopeEdit,
 	"POST /api/hosts/{host}/home-secrets": auth.ScopeEdit, "POST /api/managed-module": auth.ScopeEdit, "POST /api/hosts/{host}/copy": auth.ScopeEdit,
+	"POST /api/report-module":             auth.ScopeEdit,
 	"POST /api/hosts/{host}/home-configs": auth.ScopeEdit, "POST /api/hosts/{host}/home-config-keys": auth.ScopeEdit, "POST /api/hosts/{host}/keyring": auth.ScopeEdit,
 	"PUT /api/secrets": auth.ScopeEdit, "POST /api/secrets/delete": auth.ScopeEdit, "POST /api/secrets/reencrypt": auth.ScopeEdit,
 	"POST /api/updates/discard": auth.ScopeEdit,
@@ -278,6 +279,10 @@ func (s *Server) apiMux() *http.ServeMux {
 	}) (any, error) {
 		hash, err := s.Svc.UpdateManagedModule(in.BaseHash, in.Home)
 		return map[string]string{"hash": hash}, err
+	}))
+	// The deployment report module, written into modules/ and loaded where comin runs without it.
+	api.HandleFunc("POST /api/report-module", post(func(r *http.Request, in struct{ URL string }) (any, error) {
+		return s.Svc.UpdateReportModule(r.Context(), in.URL)
 	}))
 	// Fleet modules: their packages and settings are edited as any managed file, at hosts/module:<name>.
 	api.HandleFunc("GET /api/modules", get(func(r *http.Request) (any, error) { return s.Svc.ListModules() }))

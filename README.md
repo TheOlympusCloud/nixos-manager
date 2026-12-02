@@ -640,9 +640,10 @@ which build their systems anyway:
 
 Light mode applies to everyone: MCP clients and tokens commit and push without
 `run_check` too. Only the web login can switch it; it is kept in
-`$NIXMGR_DATA/mode.json` and is off on a new install. A fleet made from an
-older starter needs the new `modules/report-deployment*` files for the log
-excerpt and the evaluation reports ([Deployments](#deployments)).
+`$NIXMGR_DATA/mode.json` and is off on a new install. A machine with an older
+report module, or none, sends neither the log excerpt nor the evaluation
+reports: Health names it, and **Update the report module** brings this
+release's to every machine ([Deployments](#deployments)).
 
 ### Try a change on one machine first
 
@@ -849,7 +850,10 @@ machine, or make one with **New machine** and commit and push it, then
 The machine comes up enrolled: comin pulls the repository, its secrets (comin's
 pull token for a private repository included) open with the approved key, and
 with `fleet.deployReport.url` set it shows in [Deployments](#deployments)
-within about 15 minutes. Without the network to Forgejo, `sudo fleet-install
+within about 15 minutes. It reports with the repository's report module, so
+the ISO panel says when the picked machine would not (no module, an older one,
+or no address), and offers **Update the report module**: commit and push it
+before you build. Without the network to Forgejo, `sudo fleet-install
 --offline` installs the commit on the ISO instead: comin catches up once it
 can fetch, and until then the machine cannot open what was encrypted for its
 key after the build.
@@ -976,12 +980,33 @@ flake are deleted once the working copy is exactly the tip of the branch comin
 deploys, if the machine last reported a commit of that branch, deployed from
 it. A machine deleted but not pushed, or one that comin deploys from another
 branch, keeps them. **Forget** on a machine's row deletes its reports by hand; it comes
-back if it reports again. A repository made from an older starter fleet has
-no hook, or one without heartbeats (Health lists the machines that send none):
-copy both `report-deployment*` files from `templates/fleet/modules/` into its
-`modules/` and import `report-deployments.nix` from `common.nix`. Until then such
-a machine is only flagged as silent when it is behind and has not reported for
-7 days.
+back if it reports again.
+
+**Keeping the report module current.** The module tells nixos-manager its
+version (`fleet.deployReport.version`), and the evaluation says which one
+each machine loads and where it reports. Once some machine has
+`fleet.deployReport.url`, Health names the machines comin deploys with an older
+module, none, or no address. **Update the report module** there, on the
+Installer ISO page, or in Deployments → Setup (MCP: `update_report_module`):
+
+- writes this release's `modules/report-deployment.sh` and
+  `modules/report-deployments.nix`, replacing changes made to them by hand. It
+  refuses when the repository's module is newer than this nixos-manager's;
+- has each machine comin deploys that does not load the module load it, from a
+  new `custom.nix` next to its `managed.json` (`managed.nix` loads that file);
+- gives each machine that loads it without an address the one most of the
+  fleet reports to, or, when none reports yet, the address the page is open
+  at, as `fleet.deployReport.url` in its `managed.json`;
+- names the machines it cannot set up without editing a file of yours (a
+  `custom.nix` of their own, no `managed.nix`, or a `managed.json` outside
+  `hosts/<name>/`): add the import of `modules/report-deployments.nix`, or the
+  address, by hand. It also names the machines that did not evaluate.
+
+Review it in Changes, commit and push: comin deploys it on every machine. In
+the starter fleet, `modules/common.nix` already loads the module on every
+machine, so only the files and the address change. A machine with an older
+module and no heartbeats is only flagged as silent when it is behind and has
+not reported for 7 days.
 
 ### Rolling back
 
@@ -1059,9 +1084,8 @@ larger than 16 MiB or 50 000 store paths, shows why, and asks again only once
 the machine runs another system. It keeps the latest closure of each machine in
 `$NIXMGR_DATA/closures/<host>.json`, and deletes it with the machine's reports.
 
-A repository made from an older starter fleet sends no closures: copy both
-`report-deployment*` files from `templates/fleet/modules/` into its
-`modules/`, then commit and push. Each machine sends its tree with its first
+A repository made from an older starter fleet sends no closures: **Update the
+report module** in Health, then commit and push. Each machine sends its tree with its first
 report after it deploys them; until then its tab says what is missing.
 
 ## Secrets
@@ -1364,7 +1388,7 @@ Fleet tools: `fleet_overview`, `fleet_insights`, `host_details`, `model_diff`,
 `remove_packages`, `edit_packages` (any package removed by name, and a
 home-manager user's packages), `set_package_override`, `set_home_manager`,
 `link_home_secret`, `set_home_config`, `set_home_config_key`, `remove_home_config_key`, `set_keyring_entry`,
-`remove_keyring_entry`, `copy_to_machines`, `update_managed_module`, `set_option`, `unset_option`, `create_machine`,
+`remove_keyring_entry`, `copy_to_machines`, `update_managed_module`, `update_report_module`, `set_option`, `unset_option`, `create_machine`,
 `list_modules`, `create_module`, `edit_module`, `delete_module`; the
 package and option tools take host `*` for every machine
 (`modules/managed.json`), and `module:<name>` for a [fleet module](#fleet-modules). File and git
@@ -1431,7 +1455,7 @@ this release:
   `"scope": "full"` to get what the old version made.
 - **Fleet modules.** A fleet keeps its own copies of the starter's modules:
   copy the new `modules/secrets.nix` over yours ([Secrets](#secrets)), and
-  both `modules/report-deployment*` files for the machines' dependency trees
+  update the report module from Health for the machines' dependency trees
   ([What each machine has installed](#what-each-machine-has-installed)).
 - **Pure evaluation.** The machine views and the editor's completion evaluate
   the flake as `nix build` does: run **Lock** if `flake.lock` misses an input

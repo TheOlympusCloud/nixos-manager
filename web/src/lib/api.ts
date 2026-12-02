@@ -126,7 +126,19 @@ export type Checks = {
   autoGC: boolean
   autoOptimise: boolean
   zram: boolean
+  /** comin deploys it from the repository. */
+  comin?: boolean
+  /** The deployment report module it loads: 0 none, 1 a copy from before versions (REPORT_MODULE is this release's). */
+  reportModule?: number
+  /** fleet.deployReport.url, the address it reports to; '' when unset. */
+  reportUrl?: string
 }
+/**
+ * What Update the report module changed: files written, machines given a custom.nix that loads it, the address they
+ * report to ('' when none is known) and the machines given it, those that need a file of the user's, and those that
+ * did not evaluate.
+ */
+export type ReportModuleUpdate = { files: string[]; machines: string[]; url: string; addressed: string[]; byHand: string[]; notEvaluated: string[] }
 /** A standalone home-manager configuration (homeConfigurations.<name>). */
 export type Home = {
   name: string
@@ -430,6 +442,8 @@ export const api = {
   copy: (host: string, req: { packageOverride?: string; home?: string; to: string[] }) => post<CopyResult[]>(`/api/hosts/${encodeURIComponent(host)}/copy`, req),
   /** Writes this server's modules/managed.nix (home: modules/managed-home.nix) over the repository's (base_hash '' when it has none). */
   updateManagedModule: (base_hash: string, home = false) => post<{ hash: string }>('/api/managed-module', { base_hash, home }),
+  /** url: the address the machines reach this console at, used when none of them reports yet. */
+  updateReportModule: (url: string) => post<ReportModuleUpdate>('/api/report-module', { url }),
   editSetting: (host: string, edit: SettingEdit) => post<Managed>(`/api/hosts/${encodeURIComponent(host)}/settings`, edit),
   modules: () => get<FleetModule[]>('/api/modules'),
   createModule: (name: string, description: string) => post<FleetModule>('/api/modules', { name, description }),
