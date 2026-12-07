@@ -108,7 +108,8 @@ in
     binaryCache = {
       enable = lib.mkEnableOption ''
         a binary cache of this server's Nix store, served by harmonia, so the machines download the
-        systems the checks built instead of building them. It signs with a key made on the first start in
+        systems the checks built instead of building them. Only useful with `checks.build = true`, which
+        keeps those systems in this server's store. It signs with a key made on the first start in
         `${cacheDir}`: `secret-key` stays there, readable by root only, and `public-key` is what the
         machines trust'';
       openFirewall = mkOption {
@@ -120,14 +121,16 @@ in
 
     checks.build = mkOption {
       type = types.bool;
-      default = true;
+      default = false;
       description = ''
-        Whether a check builds the system of every machine a change touches, on this server.
-        With `false` it runs `nix flake check`, evaluates every machine and dry-builds the changed
-        ones, but builds nothing: each machine builds itself when comin deploys the commit, and
-        keeps its running system if that build fails. Commits and pushes are accepted after such a
-        check. A dry build does not verify fixed-output hashes, so a wrong `fetchurl` hash only fails
-        on the machine. The binary cache then has no new systems to serve.
+        Whether a check builds the system of every machine a change touches, on this server, and
+        keeps each one in its store until a later check replaces it.
+        With `false`, the default, it runs `nix flake check --no-build`, evaluates every machine and
+        dry-builds the changed ones, but builds nothing: each machine builds itself when comin deploys
+        the commit, and keeps its running system if that build fails. Commits and pushes are accepted
+        after such a check. A dry build does not verify fixed-output hashes, so a wrong `fetchurl` hash
+        only fails on the machine. The binary cache then has no new systems to serve.
+        `true` needs the disk and CPU to build every machine's system.
       '';
     };
 
@@ -148,6 +151,24 @@ in
         message = "services.nixos-manager.dataDir must be under /var/lib (it is the service's StateDirectory).";
       }
     ];
+    warnings = lib.optional (cache.enable && !cfg.checks.build) (
+      "services.nixos-manager.binaryCache is on but checks.build is false: checks build nothing, "
+      + "so the cache has no systems of the machines to serve."
+    );
+
+    # The server stores the fleet's configuration, evaluates it and orchestrates; the machines build
+    # their own systems. Keep its store small: every evaluation of a new nixpkgs revision leaves
+    # sources and derivations behind. These apply to the whole host; set your own to override them.
+    nix.gc = {
+      automatic = lib.mkDefault true; # daily (nix.gc.dates)
+      options = lib.mkDefault "--delete-older-than 14d";
+    };
+    nix.settings = {
+      auto-optimise-store = lib.mkDefault true; # identical files in the store are stored once
+      # When free space falls under 1 GiB while Nix builds or downloads, collect garbage until 3 GiB are free.
+      min-free = lib.mkDefault (1024 * 1024 * 1024);
+      max-free = lib.mkDefault (3 * 1024 * 1024 * 1024);
+    };
 
     users.users.nixos-manager = {
       isSystemUser = true;
@@ -205,9 +226,9 @@ in
         NIXMGR_LISTEN = cfg.listen;
         # Builds (a check builds the machines a change touches) and store writes go through the daemon.
         NIX_REMOTE = "daemon";
+        NIXMGR_CHECK_BUILD = if cfg.checks.build then "1" else "0";
       }
       // lib.optionalAttrs (cfg.remote != null) { NIXMGR_REMOTE = cfg.remote; }
-      // lib.optionalAttrs (!cfg.checks.build) { NIXMGR_CHECK_BUILD = "0"; }
       // cfg.extraEnvironment;
 
       serviceConfig = {

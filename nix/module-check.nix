@@ -1,6 +1,7 @@
 # `nix flake check` runs this: it evaluates services.nixos-manager in the Proxmox LXC configuration the
-# README gives and asserts the generated service, then the same with the binary cache on, whose key
-# script it runs, and with checks that do not build. The app itself is not built.
+# README gives and asserts the generated service and the host's store defaults, then the same with
+# checks that build and the binary cache on, whose key script it runs, with the cache but no builds, and
+# with the host's own Nix settings. The app itself is not built.
 {
   nixpkgs,
   pkgs,
@@ -25,11 +26,6 @@ let
               "nix-command"
               "flakes"
             ];
-            nix.gc = {
-              automatic = true;
-              dates = "weekly";
-              options = "--delete-older-than 14d";
-            };
 
             services.nixos-manager = {
               enable = true;
@@ -51,12 +47,18 @@ let
     };
   system = machine { };
   cached = machine {
+    services.nixos-manager.checks.build = true;
     services.nixos-manager.binaryCache = {
       enable = true;
       openFirewall = true;
     };
   };
-  evalOnly = machine { services.nixos-manager.checks.build = false; };
+  cacheNoBuild = machine { services.nixos-manager.binaryCache.enable = true; };
+  own = machine {
+    nix.gc.automatic = false;
+    nix.settings.min-free = 0;
+  };
+  warns = m: lib.any (lib.hasInfix "checks build nothing") m.config.warnings;
   inherit (system) config;
   service = config.systemd.services.nixos-manager;
   path = service.environment.PATH;
@@ -89,9 +91,16 @@ let
       lib.elem "nixos-manager-cache-key.service" cached.config.systemd.services.harmonia.requires
       && lib.elem "nixos-manager-cache-key.service" cached.config.systemd.services.harmonia.after;
     "cache port" = lib.elem 5000 cached.config.networking.firewall.allowedTCPPorts;
-    "checks build by default" = !(service.environment ? NIXMGR_CHECK_BUILD);
-    "checks.build = false reaches the service" =
-      evalOnly.config.systemd.services.nixos-manager.environment.NIXMGR_CHECK_BUILD == "0";
+    "checks only evaluate by default" = service.environment.NIXMGR_CHECK_BUILD == "0";
+    "checks.build = true reaches the service" =
+      cached.config.systemd.services.nixos-manager.environment.NIXMGR_CHECK_BUILD == "1";
+    "a cache without builds warns" = warns cacheNoBuild && !warns cached && !warns system;
+    "garbage collected" = config.nix.gc.automatic && config.nix.gc.options == "--delete-older-than 14d";
+    "store optimised" = config.nix.settings.auto-optimise-store;
+    "garbage collected when space runs low" =
+      config.nix.settings.min-free == 1024 * 1024 * 1024
+      && config.nix.settings.max-free == 3 * 1024 * 1024 * 1024;
+    "the host's own Nix settings win" = !own.config.nix.gc.automatic && own.config.nix.settings.min-free == 0;
   };
   makeKey = cached.config.systemd.services.nixos-manager-cache-key.serviceConfig.ExecStart;
   failed = lib.attrNames (lib.filterAttrs (_: ok: !ok) checks);
