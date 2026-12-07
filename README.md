@@ -118,8 +118,8 @@ An MCP server gives automation the same features.
     are compared by their NixOS settings, so a change to a unit file that
     only a package ships is not listed;
   - the `/etc` files added, removed or changed;
-  - when this server has built both systems (a check builds the machines it
-    changes), every dependency whose version or size changes and the system's
+  - when this server has built both systems (with `checks.build = true`, a
+    check builds the machines it changes), every dependency whose version or size changes and the system's
     closure size before and after, from `nix store diff-closures`.
 
   An edit that touches none of these (a sysctl, say) shows as "Other
@@ -130,7 +130,9 @@ An MCP server gives automation the same features.
   compares), so a package or system that evaluates but does not build fails the
   check. That is what is pushed, unless it has not passed a check (pushed from
   elsewhere, or failed): then a machine broken there is built again, and fails.
-  While no pushed commit has passed, every machine is built. The result says which machines were built, which
+  While no pushed commit has passed, every machine is built. Builds happen only
+  with `checks.build = true`: by default a check evaluates and dry-builds those
+  machines instead (next point). The result says which machines were built, which
   failed, which need a reboot, and what Nix built and downloaded (from a dry run
   first). Configurations you tick are dry-built on top, which only evaluates
   them. Outside [light mode](#light-mode), a commit needs a passing check of the
@@ -142,13 +144,14 @@ An MCP server gives automation the same features.
   does not ask for them again; checks passed before checks built the machines
   only evaluated, and must run again. Checks run one at a time in their own
   queue, so a long check never holds up the fleet views, search, Lock or Update.
-  The systems they build can be served to the machines as a [binary
-  cache](#binary-cache).
-- **Checks that only evaluate**: with `services.nixos-manager.checks.build = false;`
-  (`NIXMGR_CHECK_BUILD=0` with Docker), a check still runs `nix flake check`,
-  evaluates and compares every machine, and dry-builds the changed ones, which
-  says what Nix would build and download. It builds nothing, and keeps no GC
-  root for those machines (an older one goes). Each machine builds itself when
+  With `checks.build = true`, the systems they build can be served to the
+  machines as a [binary cache](#binary-cache).
+- **Checks that only evaluate**, the default (`services.nixos-manager.checks.build = false;`,
+  `NIXMGR_CHECK_BUILD=0`): a check still runs `nix flake check --no-build`
+  (the flake's own `checks` are evaluated, not built), evaluates and compares
+  every machine, and dry-builds the changed ones, which says what Nix would
+  build and download. It builds nothing, and keeps no GC root for those
+  machines: the server drops every root earlier checks made when it starts. Each machine builds itself when
   comin deploys the commit, and keeps its running system if that build fails.
   This suits a small server: the machines build their systems anyway, so the
   server's builds are a second copy. The log says, per machine, `hades: not
@@ -160,7 +163,8 @@ An MCP server gives automation the same features.
   machine it only evaluated, even for changes never committed, so with the
   binary cache on, the cache may lose the system that machine runs now. Back on
   `true`, a machine is built again only once a change touches it.
-- **Light mode**: Settings → Checks turns the server's checks off. A commit
+- **Light mode**, on unless Settings → Checks turns it off: the server's
+  checks are off. A commit
   only needs its Nix files to parse (`nix-instantiate --parse`, which evaluates
   nothing), a push needs no check, and pushed commits are not checked: each
   machine evaluates and builds what comin pulls before it switches, keeps its
@@ -249,12 +253,14 @@ container's own nixpkgs, which needs Go 1.26: NixOS 26.05 or newer.
      image expects. `--features nesting=1` is required: systemd's service
      sandboxing and Nix's build sandbox need it.
    - Size: every machine is a full NixOS evaluation, so memory goes first.
-     4 GB RAM is a good start (8 GB past a dozen machines), and 30 GB of disk
-     holds a few nixpkgs revisions and the machines' systems the checks build.
-     Large systems (a gaming desktop with Steam and the NVIDIA driver) need
-     more, or set `services.nixos-manager.checks.build = false;` so checks only
-     evaluate and each machine builds itself (Checks that only evaluate, at the
-     top).
+     4 GB RAM is a good start (8 GB past a dozen machines). The server only
+     evaluates by default and each machine builds itself, so 30 GB of disk
+     holds the container's system and a few nixpkgs revisions with room to
+     spare. `services.nixos-manager.checks.build = true;` makes checks build
+     every changed machine here: then size the disk for all their systems
+     (a gaming desktop with Steam and the NVIDIA driver takes several GB). An
+     [installer ISO](#install-from-an-installer-iso) is always built here, and
+     the last 3 are kept, about 1 GB each.
      More cores make checks faster. The fleet views evaluate two machines at once (about 1 GB
      each), and a check can run next to them, as can one evaluation of what a
      newly deployed machine should run (Deployments). On a tight container set
@@ -298,12 +304,6 @@ container's own nixpkgs, which needs Go 1.26: NixOS 26.05 or newer.
        "nix-command"
        "flakes"
      ];
-     # Each nixpkgs revision the fleet moves past stays in the store until collected.
-     nix.gc = {
-       automatic = true;
-       dates = "weekly";
-       options = "--delete-older-than 14d";
-     };
 
      services.nixos-manager = {
        enable = true;
@@ -327,6 +327,12 @@ container's own nixpkgs, which needs Go 1.26: NixOS 26.05 or newer.
    ```sh
    nixos-rebuild switch --flake /etc/nixos#nixos-manager
    ```
+
+   On a small container, build on a stronger machine with Nix instead: copy
+   the two files to a folder there and run `nixos-rebuild switch --flake
+   .#nixos-manager --target-host root@<address>` in it. It builds there and
+   copies only the result to the container. Updates of nixos-manager can go
+   the same way.
 
    If this repository lives on your Forgejo instead of GitHub, use
    `url = "git+https://forgejo.lan/you/nixos-manager.git";` and add
@@ -357,8 +363,17 @@ nixos-manager` has its log. Other options: `dataDir` (that folder, default
 `/var/lib/nixos-manager`; it must be under `/var/lib`, as it is the service's
 state directory), `listen` (default `0.0.0.0:8080`),
 `remote` (sets `NIXMGR_REMOTE`; leave it out to connect Forgejo in Settings),
-`environmentFile` (extra secrets as `KEY=value`), `extraEnvironment`, and
-`binaryCache` (see [Binary cache](#binary-cache)).
+`environmentFile` (extra secrets as `KEY=value`), `extraEnvironment`,
+`binaryCache` (see [Binary cache](#binary-cache)) and `checks.build` (Checks
+that only evaluate, at the top).
+
+The module also keeps the host's Nix store small, as defaults you can
+override in the same configuration: `nix.gc` collects garbage every day and
+deletes system generations older than 14 days, `auto-optimise-store` stores
+identical files once, and when free space falls under 1 GiB (`min-free`)
+during a build or download, Nix collects garbage until 3 GiB are free
+(`max-free`). Every evaluation of a new nixpkgs revision leaves sources and
+derivations behind, which the next collection frees.
 
 ### Make the container one of the fleet's machines
 
@@ -585,8 +600,8 @@ container, or `"127.0.0.1:8080:8080"` as the published port with Docker.
 
 1. Edit files; **Ctrl+S** saves, **Shift+Alt+F** formats.
 2. In **Changes**, stage what you want to commit.
-3. In **Checks**, run the check: it builds every machine the staged changes
-   touch (with `checks.build = false`, only evaluates and dry-builds them).
+3. In **Checks**, run the check: it evaluates and dry-builds every machine the
+   staged changes touch (with `checks.build = true`, builds them).
    Tick other configurations to dry-build them too.
 4. Commit with a message, then **Push**. The push dialog shows what each
    machine gets compared with what is pushed; comin deploys it on each machine.
@@ -595,7 +610,7 @@ When **Pull** rebases your local commits onto new remote commits, the result
 was never checked as a whole, so **Push** refuses it: run the checks again with
 nothing staged or changed, then push.
 
-In [light mode](#light-mode) steps 3 and the push dialog's comparison are
+In [light mode](#light-mode), the default, steps 3 and the push dialog's comparison are
 skipped: commit, push, and watch the machines in Deployments.
 
 Never store a secret in the repository in plain text: keep it in
@@ -625,10 +640,11 @@ only to people who may see the secrets, as in Docker.
 
 ### Light mode
 
-Checks make every change wait for `nix flake check` and a build of each
-machine it changes, on this server. That is the safe default, and the slow
-part. **Settings → Checks → Light mode** leaves the validation to the machines,
-which build their systems anyway:
+Checks make every change wait for `nix flake check` and an evaluation (or,
+with `checks.build = true`, a build) of each machine it changes, on this
+server. That is the safe way, and the slow part. Light mode, the default,
+leaves the validation to the machines, which build their systems anyway;
+**Settings → Checks → Light mode** switches it:
 
 <p align="center">
   <img src="docs/images/light-mode.gif" width="800" alt="Light mode: a change that adds three packages is staged and committed without a check, pushed from the light push dialog, then Deployments shows the machines taking the new commit one by one while pi still shows its failed build">
@@ -658,7 +674,8 @@ which build their systems anyway:
 
 Light mode applies to everyone: MCP clients and tokens commit and push without
 `run_check` too. Only the web login can switch it; it is kept in
-`$NIXMGR_DATA/mode.json` and is off on a new install. A machine with an older
+`$NIXMGR_DATA/mode.json` and is on in a new install, or in one where it was
+never switched. A machine with an older
 report module, or none, sends neither the log excerpt nor the evaluation
 reports: Health names it, and **Update the report module** brings this
 release's to every machine ([Deployments](#deployments)).
@@ -1305,17 +1322,19 @@ Discord or Home Assistant those addresses are secrets too. What was sent is in
 
 ## Binary cache
 
-A check builds the systems of the machines a change touches. With the binary
-cache on, the server serves its Nix store to the machines, signed, so comin
-downloads those systems instead of building them: a Raspberry Pi no longer
-compiles anything the server already built. It needs the NixOS module (the
-LXC setup above); with Docker, checks build as well, but nothing serves the
-results. With `checks.build = false` checks build nothing, so the cache has no
-new systems to serve.
+With `checks.build = true`, a check builds the systems of the machines a
+change touches. With the binary cache on as well, the server serves its Nix
+store to the machines, signed, so comin downloads those systems instead of
+building them: a Raspberry Pi no longer compiles anything the server already
+built. It needs the NixOS module (the LXC setup above); with Docker, checks
+build as well (`NIXMGR_CHECK_BUILD=1`), but nothing serves the results. Checks
+build nothing by default, so the cache would have no new systems to serve (the
+module warns), and the server's disk must hold every machine's system.
 
 1. On the server, add to its configuration and switch:
 
    ```nix
+   services.nixos-manager.checks.build = true;
    services.nixos-manager.binaryCache = {
      enable = true;
      openFirewall = true; # port 5000
@@ -1355,10 +1374,10 @@ the roots of machines removed from the flake go with the next check.
 
 ### Machines of another architecture
 
-A check builds every changed machine on the server, so an `aarch64-linux`
-machine (a Raspberry Pi) on an `x86_64-linux` server needs one of these, or
-its builds fail and so does the check (unless checks only evaluate, with
-`checks.build = false`):
+With `checks.build = true`, a check builds every changed machine on the
+server, so an `aarch64-linux` machine (a Raspberry Pi) on an `x86_64-linux`
+server needs one of these, or its builds fail and so does the check (by
+default checks only evaluate, and need none):
 
 - **Emulation, server in a VM or on bare metal.** Add
   `boot.binfmt.emulatedSystems = [ "aarch64-linux" ];` and switch. Builds that
@@ -1462,6 +1481,23 @@ commit message may not bring its own `Via` trailer.
 
 ## Upgrading
 
+From a version before the light defaults, which keep the server from
+building:
+
+- **Light mode is on** unless it was switched in Settings before (a
+  `mode.json` in the data folder): commits and pushes need no check. Turn it
+  off in Settings → Checks to keep checking every change here.
+- **Checks only evaluate.** `checks.build` (`NIXMGR_CHECK_BUILD`) is now
+  `false` (`0`), and the first start drops every GC root in
+  `$NIXMGR_DATA/gcroots`, so the next garbage collection frees the systems
+  earlier checks built. Set `services.nixos-manager.checks.build = true;`
+  (`NIXMGR_CHECK_BUILD=1` with Docker) to build here as before; the [binary
+  cache](#binary-cache) needs it.
+- **The NixOS module collects garbage** every day, optimises the store and
+  frees space when it runs low (the end of [Run it in a Proxmox
+  LXC](#run-it-in-a-proxmox-lxc-recommended)). A `nix.gc` of your own still
+  wins: drop the README's earlier `nix.gc` block, or keep it.
+
 From a version before token scopes, machine tokens and the other changes of
 this release:
 
@@ -1502,7 +1538,7 @@ this release:
 | `NIXMGR_TRUSTED_PROXIES` | Reverse proxies besides loopback, as addresses or CIDR ranges, whose `X-Forwarded-For` names the client for the login limits (e.g. the Docker gateway) |
 | `NIXMGR_NIX`, `NIXMGR_NIXFMT`, `NIXMGR_NIXD` | Tool commands (default `nix`, `nixfmt`, `nixd`) |
 | `TZ` | Time zone of the update schedule (default the system's; UTC in the Docker image) |
-| `NIXMGR_CHECK_BUILD` | `0`: checks evaluate and dry-build the machines a change touches without building them, and each machine builds itself when comin deploys (`services.nixos-manager.checks.build = false`). Default `1`: checks build them on the server |
+| `NIXMGR_CHECK_BUILD` | `1`: checks build the machines a change touches on the server (`services.nixos-manager.checks.build = true`). Default `0`: checks evaluate and dry-build them without building them, each machine builds itself when comin deploys, and a start drops the GC roots of the systems earlier checks built |
 | `NIXMGR_EVAL_JOBS` | Machines evaluated at once for the fleet views (default 2, or 1 on a single CPU). Each is a whole NixOS evaluation, about 1 GB of memory, and a check can run at the same time. **Evaluate again** after a failure re-evaluates only the machines that failed |
 
 Sessions last 7 days and survive a restart: `$NIXMGR_DATA/sessions.json` keeps
