@@ -157,7 +157,8 @@ func TestCheckBuildsTheMachinesAChangeTouches(t *testing.T) {
 }
 
 // The exact nix commands a check of a change to one machine runs: a full
-// build after the dry run, or with checks.build = false none, and no GC root.
+// build after the dry run, or with checks.build = false none, no GC root, and
+// a flake check that builds none of the flake's checks.
 func TestCheckRunsTheseNixCommandsInEachMode(t *testing.T) {
 	for _, evalOnly := range []bool{false, true} {
 		s := buildService(t, true)
@@ -181,7 +182,9 @@ func TestCheckRunsTheseNixCommandsInEachMode(t *testing.T) {
 			"flake check -L --keep-going --no-update-lock-file path:<src>",
 			"build --dry-run --no-link --no-update-lock-file " + web,
 		}
-		if !evalOnly {
+		if evalOnly {
+			want[0] = "flake check -L --keep-going --no-update-lock-file --no-build path:<src>"
+		} else {
 			want = append(want, "build --keep-going --no-update-lock-file --out-link "+filepath.Join(s.Jobs.GCRoots, "web")+" "+web)
 		}
 		if !slices.Equal(got, want) {
