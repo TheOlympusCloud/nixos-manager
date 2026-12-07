@@ -96,7 +96,8 @@
             </p>
           {:else}
             <p class="muted gap">
-              Full mode: a commit and a push need a passing check here, which runs <span class="mono">nix flake check</span> and builds every machine they change. Light mode skips
+              Full mode: a commit and a push need a passing check here, which runs <span class="mono">nix flake check</span> and evaluates and dry-builds every machine they change (builds
+              them, with <span class="mono">checks.build = true</span>). Light mode skips
               that for speed and lets each machine validate what it pulls.
             </p>
           {/if}
