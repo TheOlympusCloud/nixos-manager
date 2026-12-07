@@ -26,14 +26,16 @@ type modeFile struct {
 	Light bool `json:"light"`
 }
 
-// PersistMode loads light mode from path, and SetLight saves it there. An
-// unreadable file is reported and means full mode until it is set again.
+// PersistMode loads light mode from path, and SetLight saves it there. A new
+// install, with no file yet, is in light mode, which builds nothing on a small
+// server. An unreadable file is reported and means full mode until it is set
+// again.
 func (js *Jobs) PersistMode(path string) error {
 	b, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	var f modeFile
+	f := modeFile{Light: true}
 	if err == nil {
 		if err := json.Unmarshal(b, &f); err != nil {
 			slog.Warn("cannot read the mode; full mode until it is set again", "file", path, "err", err)

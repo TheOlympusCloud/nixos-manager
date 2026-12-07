@@ -11,7 +11,7 @@
 
 <label class="full">
   <input type="checkbox" bind:checked={lightPush.full} />
-  <span>Check this push here first, as in full mode: refused unless the commit passed a check, which builds every machine it changes</span>
+  <span>Check this push here first, as in full mode: refused unless the commit passed a check of every machine it changes</span>
 </label>
 {#if lightPush.full}
   <PushImpact />

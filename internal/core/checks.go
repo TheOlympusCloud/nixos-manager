@@ -43,8 +43,9 @@ type CheckSummary struct {
 
 // runCheck checks the staged tree: nix flake check, then a real build of every
 // machine whose system differs from the tree a push lands on (by system
-// derivation, as Changes compares), only a dry one with EvalOnly, then a dry
-// build of each extra target.
+// derivation, as Changes compares), only a dry one with EvalOnly (which also
+// keeps nix flake check from building the flake's checks), then a dry build of
+// each extra target.
 func (js *Jobs) runCheck(ctx context.Context, job *Job) error {
 	tree, base := job.tree, job.Req.Base
 	built := "built"
@@ -81,7 +82,11 @@ func (js *Jobs) runCheck(ctx context.Context, job *Job) error {
 	} else {
 		fmt.Fprintf(job, "Checking the staged changes (tree %.12s).\n", tree)
 	}
-	if err := js.step(ctx, job, src, js.nixArgs("flake", "check", "-L", "--keep-going", "--no-update-lock-file", "path:"+src)); err != nil {
+	flakeCheck := []string{"flake", "check", "-L", "--keep-going", "--no-update-lock-file"}
+	if js.EvalOnly { // the flake's own checks only evaluate too
+		flakeCheck = append(flakeCheck, "--no-build")
+	}
+	if err := js.step(ctx, job, src, js.nixArgs(append(flakeCheck, "path:"+src)...)); err != nil {
 		return err
 	}
 

@@ -4,7 +4,8 @@
 # commit gate, commit, push, edit, history, a push from elsewhere checked
 # through the webhook, a trial on one machine, the rollback of a failed
 # deployment, light mode (commit and push without a check, timed against the
-# checked push), and an update of the inputs on a branch, merged with one click.
+# checked push), an update of the inputs on a branch, merged with one click, and
+# a restart with checks that only evaluate, which drops the GC roots of builds.
 #
 # Uses the real nix and nixfmt from PATH (network needed for the flake inputs).
 # E2E_STUB_NIX=1 replaces them with stubs, for machines without Nix.
@@ -86,6 +87,7 @@ fi
 : > "$work/server.log"
 echo "ok   a bad NIXMGR_CHECK_BUILD stops the start"
 export NIXMGR_EVAL_JOBS=2 # machines evaluated at once
+export NIXMGR_CHECK_BUILD=1 # checks build here, until the restart at the end with the default
 start() {
   "$work/nixos-manager" >> "$work/server.log" 2>&1 &
   pid=$!
@@ -119,6 +121,10 @@ ready() {
 [ "$(code POST /api/login -d '{"password":"wrong"}')" = 401 ] || fail "wrong password accepted"
 [ "$(code POST /api/login -d '{"password":"pw"}')" = 204 ] || fail "login"
 echo "ok   login required"
+
+[ "$(api GET /api/info | json '["light"]')" = True ] || fail "a new install is not in light mode"
+[ "$(code POST /api/mode -d '{"light":false}')" = 200 ] || fail "light mode off" # full mode first; light mode is tested below
+echo "ok   a new install starts in light mode"
 
 api GET /api/tree | json '["entries"]' | grep -q "'flake.nix'" || fail "starter flake not written"
 echo "ok   new repository got the starter flake"
@@ -419,5 +425,19 @@ if command -v sops > /dev/null && command -v age-keygen > /dev/null && command -
   fi
   echo "ok   secrets: encrypted for the server and the machine, checked, and listed"
 fi
+
+# The default, checks that only evaluate: a start drops the GC roots of the
+# systems earlier checks built, so the garbage collector can have them.
+if [ "${E2E_STUB_NIX:-}" = 1 ]; then # the stub builds nothing
+  mkdir -p "$NIXMGR_DATA/gcroots"
+  ln -s /nix/store/0000-nixos-system-example "$NIXMGR_DATA/gcroots/example"
+fi
+[ -L "$NIXMGR_DATA/gcroots/example" ] || fail "no GC root for the example machine before the restart"
+kill "$pid"; wait "$pid" 2>/dev/null || true
+unset NIXMGR_CHECK_BUILD
+start
+[ "$(code GET /api/status)" = 200 ] || fail "the server did not come back with checks that only evaluate"
+[ ! -e "$NIXMGR_DATA/gcroots" ] || fail "checks that only evaluate kept the GC roots: $(ls "$NIXMGR_DATA/gcroots")"
+echo "ok   checks that only evaluate (the default) drop the GC roots of earlier builds"
 
 echo "PASS"

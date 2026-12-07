@@ -27,7 +27,7 @@ export function updateLine(u: Update, outdated = false): UpdateLine {
     case 'updating':
       return { tone: 'busy', title: 'Updating the inputs…', detail: `nix flake update, on top of ${branch} as it is on the remote.` }
     case 'checking':
-      return { tone: 'busy', title: 'Checking the update…', detail: 'nix flake check, then a build (a dry build, with checks.build = false) of every machine it changes.' }
+      return { tone: 'busy', title: 'Checking the update…', detail: 'nix flake check, then a dry build (a build, with checks.build = true) of every machine it changes.' }
     case 'ready': {
       if (outdated) return { tone: 'bad', title: `${branch} moved on since this update`, detail: 'Update again to make one on top of it.' }
       const built = u.summary?.built ?? []

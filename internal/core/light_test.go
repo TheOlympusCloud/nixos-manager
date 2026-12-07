@@ -30,8 +30,8 @@ func lightService(t *testing.T) (*Service, string) {
 	ok(t, os.WriteFile(filepath.Join(filepath.Dir(s.Jobs.Nix), "nix-instantiate"), []byte(fakeNixInstantiate), 0o755))
 	mode := filepath.Join(t.TempDir(), "mode.json")
 	ok(t, s.Jobs.PersistMode(mode))
-	if s.Jobs.Light() {
-		t.Fatal("light mode before it was turned on")
+	if !s.Jobs.Light() {
+		t.Fatal("a new install is not in light mode")
 	}
 	ok(t, s.Jobs.SetLight(true))
 	return s, mode
@@ -92,7 +92,8 @@ func TestLightModeCommitsAndPushesWithoutACheck(t *testing.T) {
 	isErr(t, err, ErrNotChecked)
 }
 
-// Light mode survives a restart; an unreadable mode.json means full mode.
+// Light mode survives a restart, and so does full mode once chosen, though a
+// new install starts in light mode; an unreadable mode.json means full mode.
 func TestLightModeIsSaved(t *testing.T) {
 	s, mode := lightService(t)
 	again := newJobs(s.Repo)
@@ -102,6 +103,12 @@ func TestLightModeIsSaved(t *testing.T) {
 	}
 	if fi, err := os.Stat(mode); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode.json: %v %v", fi, err)
+	}
+	ok(t, again.SetLight(false))
+	full := newJobs(s.Repo)
+	ok(t, full.PersistMode(mode))
+	if full.Light() {
+		t.Fatal("the restart forgot full mode")
 	}
 	ok(t, os.WriteFile(mode, []byte("{"), 0o600))
 	broken := newJobs(s.Repo)
