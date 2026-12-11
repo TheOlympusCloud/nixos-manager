@@ -46,6 +46,8 @@ Environment:
   NIXMGR_EVAL_JOBS machines evaluated at once (default 2, or 1 on a single CPU; about 1 GB each)
   NIXMGR_CHECK_BUILD   1: checks build the changed machines here (default 0: they evaluate and
                    dry-build them, and each builds itself when comin deploys)
+  NIXMGR_MCP_WAIT  seconds an MCP tool waits for its job before answering with the job's
+                   state, for get_job (default 45: under a reverse proxy's 60 s idle timeout)
   NIXMGR_TRUSTED_PROXIES   reverse proxies besides loopback (addresses or CIDR ranges) whose
                    X-Forwarded-For names the client for the login limits
   TZ               time zone of the update schedule (default the system's, else UTC)
@@ -109,6 +111,10 @@ func run() error {
 		if evalJobs, err = strconv.Atoi(v); err != nil || evalJobs < 1 {
 			return fmt.Errorf("NIXMGR_EVAL_JOBS: want how many machines to evaluate at once, 1 or more, not %q", v)
 		}
+	}
+	mcpWait, err := strconv.Atoi(env("NIXMGR_MCP_WAIT", "45"))
+	if err != nil || mcpWait < 1 {
+		return fmt.Errorf("NIXMGR_MCP_WAIT: want the seconds an MCP tool waits for its job, 1 or more, not %q", os.Getenv("NIXMGR_MCP_WAIT"))
 	}
 	checkBuild, err := strconv.ParseBool(env("NIXMGR_CHECK_BUILD", "0"))
 	if err != nil {
@@ -182,7 +188,7 @@ func run() error {
 	defer stop()
 	s := &server.Server{
 		Svc: svc, Auth: a, UI: web.UI, Stopping: ctx.Done(),
-		MCP:  mcpserver.Handler(svc, version),
+		MCP:  mcpserver.Handler(svc, version, time.Duration(mcpWait)*time.Second),
 		Nixd: strings.Fields(env("NIXMGR_NIXD", "nixd")),
 
 		Forgejo:        forgejo,

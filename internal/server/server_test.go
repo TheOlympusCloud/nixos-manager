@@ -103,7 +103,7 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	exe, _ := os.Executable()
-	s := &Server{Svc: svc, Auth: a, MCP: mcpserver.Handler(svc, "test"), Nixd: []string{exe},
+	s := &Server{Svc: svc, Auth: a, MCP: mcpserver.Handler(svc, "test", 0), Nixd: []string{exe},
 		UI: fstest.MapFS{"index.html": {Data: []byte("<!doctype html>app")}, "assets/app.js": {Data: []byte("js")}}}
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
