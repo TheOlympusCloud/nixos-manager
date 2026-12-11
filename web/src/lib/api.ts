@@ -219,7 +219,14 @@ export type Insight = {
   /** A console route with more about it, e.g. #/deployments. */
   link?: string
 }
-export type InsightsReply = { state: 'ready'; insights: Insight[] } | { state: 'computing'; job: string }
+/** This server's own use of its host: free bytes where the Nix store and its data are (no Nix job runs under minFree), and memory (serviceMemory: with the Nix processes it runs). */
+export type ServerUse = {
+  disks: { path: string; free: number; total: number; error?: string }[]
+  minFree: number
+  memory: number
+  serviceMemory?: number
+}
+export type InsightsReply = ({ state: 'ready'; insights: Insight[] } | { state: 'computing'; job: string }) & { server?: ServerUse }
 
 /** An option's effective value on one machine. files: repo files that define it ("nixos" = NixOS or an input). */
 export type HostValue = { host: string; exists: boolean; value: unknown; files: string[]; type: string; error?: string }

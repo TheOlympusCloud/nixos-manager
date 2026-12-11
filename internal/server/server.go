@@ -336,16 +336,20 @@ func (s *Server) apiMux() *http.ServeMux {
 	}))
 	api.HandleFunc("GET /api/insights", func(w http.ResponseWriter, r *http.Request) {
 		m, j, err := s.Svc.Jobs.Model(r.Context(), "working")
+		use := s.Svc.Jobs.Use() // this server's own disk and memory, shown with the findings
 		switch {
+		case errors.Is(err, core.ErrDiskLow): // nothing evaluates: say why
+			respond(w, map[string]any{"state": "ready", "insights": s.Svc.Jobs.DiskInsights(), "server": use}, nil)
 		case err != nil:
 			respond(w, nil, err)
 		case m == nil:
-			respondCode(w, http.StatusAccepted, map[string]string{"state": "computing", "job": j.ID})
+			respondCode(w, http.StatusAccepted, map[string]any{"state": "computing", "job": j.ID, "server": use})
 		default:
 			// Deployment findings are extra: Health still answers when git cannot tell them.
 			ov, _ := s.Svc.Deploys.Overview(r.Context(), m, time.Now())
 			tip := s.Svc.TipCheck(r.Context(), ov.Branch)
-			respond(w, map[string]any{"state": "ready", "insights": core.Insights(m, ov.Machines, s.Svc.Remote(r.Context()), tip, time.Now())}, nil)
+			in := append(core.Insights(m, ov.Machines, s.Svc.Remote(r.Context()), tip, time.Now()), s.Svc.Jobs.DiskInsights()...)
+			respond(w, map[string]any{"state": "ready", "insights": in, "server": use}, nil)
 		}
 	})
 	api.HandleFunc("GET /api/fleet/values", func(w http.ResponseWriter, r *http.Request) {

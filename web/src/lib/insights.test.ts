@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Insight } from './api'
-import { bySeverity, fixPlan, insightTitle, missingPackage, nixLines, serious } from './insights'
+import { bySeverity, fixPlan, insightTitle, missingPackage, nixLines, serious, serverUse } from './insights'
 import { host } from './testmodel'
 
 const ssh: Insight = {
@@ -65,5 +65,17 @@ describe('insights', () => {
   it('uses the console words for Code only machines', () => {
     expect(insightTitle({ ...ssh, id: 'not-managed', hosts: ['pi'] })).toBe('pi is Code only')
     expect(insightTitle({ ...ssh, id: 'not-managed', hosts: ['pi', 'x'] })).toBe('2 machines are Code only')
+  })
+})
+
+describe('serverUse', () => {
+  it('says what this server has left and uses, and when its disk is low', () => {
+    const gib = 2 ** 30
+    const use = { disks: [{ path: '/nix/store', free: 12.3 * gib, total: 30 * gib }, { path: '/gone', free: 0, total: 0, error: 'no such file' }], minFree: 2 * gib, memory: 85 * 2 ** 20 }
+    expect(serverUse(use)).toEqual({ text: '12.30 GiB free on /nix/store · 85.0 MiB memory', low: false })
+    expect(serverUse({ ...use, disks: [{ path: '/nix/store', free: gib, total: 30 * gib }], serviceMemory: 1.2 * gib })).toEqual({
+      text: '1.00 GiB free on /nix/store · 85.0 MiB memory (1.20 GiB with its Nix processes)',
+      low: true,
+    })
   })
 })

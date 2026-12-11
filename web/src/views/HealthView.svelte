@@ -7,7 +7,7 @@
   import { plural } from '../lib/format'
   import { bigText, frame } from '../lib/ascii'
   import { applyFix, checkCommitFix, health, loadInsights, updateInputFix } from '../lib/health.svelte'
-  import { bySeverity, fixPlan, insightDetail, insightTitle, missingPackage, nixLines, severityLabel } from '../lib/insights'
+  import { bySeverity, fixPlan, insightDetail, insightTitle, missingPackage, nixLines, serverUse, severityLabel } from '../lib/insights'
   import { link, machineLink } from '../lib/router.svelte'
   import { app, showJob } from '../lib/state.svelte'
   import { copyText } from '../lib/util'
@@ -123,6 +123,10 @@
             Security and upkeep checks of every machine
           {/if}
         </p>
+        {#if health.server}
+          {@const use = serverUse(health.server)}
+          <p class="sub server-use" class:low={use.low}>This server: {use.text}</p>
+        {/if}
       </div>
       <span class="spacer"></span>
       <div class="tools">
@@ -194,6 +198,9 @@
 </div>
 
 <style>
+  .server-use.low {
+    color: var(--yellow);
+  }
   .group + .group {
     margin-top: var(--lh);
   }

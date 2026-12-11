@@ -1055,9 +1055,11 @@ func TestDiffAgainstWhatIsPushed(t *testing.T) {
 func TestInsightsOverHTTP(t *testing.T) {
 	e := fleetEnv(t)
 	e.login(t)
+	e.svc.Jobs.DiskPaths = []string{t.TempDir()}
 	var res struct {
 		State    string
 		Insights []core.Insight
+		Server   core.ServerUse
 	}
 	e.ready(t, "/api/insights", &res)
 	ids := map[string]bool{}
@@ -1066,6 +1068,21 @@ func TestInsightsOverHTTP(t *testing.T) {
 	}
 	if !ids["eval-error"] || !ids["ssh-root-login"] || !ids["no-auto-gc"] {
 		t.Fatalf("insights for the fixture fleet: %+v", res.Insights)
+	}
+	if len(res.Server.Disks) != 1 || res.Server.Disks[0].Free == 0 || res.Server.Memory == 0 {
+		t.Fatalf("the server's own use: %+v", res.Server)
+	}
+	// A full disk: no Nix job, and Health says why.
+	e.svc.Jobs.MinFree = 1 << 62
+	if code := e.do(t, "POST", "/api/jobs", map[string]any{"kind": "lock"}, nil); code != http.StatusInsufficientStorage {
+		t.Fatalf("a job on a full disk: %d", code)
+	}
+	if _, err := e.svc.Write("hosts/new.nix", "{ }\n", ""); err != nil {
+		t.Fatal(err)
+	}
+	e.ready(t, "/api/insights", &res)
+	if len(res.Insights) != 1 || res.Insights[0].ID != "server-disk-low" {
+		t.Fatalf("on a full disk: %+v", res.Insights)
 	}
 }
 

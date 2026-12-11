@@ -105,6 +105,13 @@ func TestToolsList(t *testing.T) {
 // fleetSession is a session whose nix is scripts/dev/fake-nix serving the fixture fleet.
 func fleetSession(t *testing.T) *mcp.ClientSession {
 	t.Helper()
+	cs, _ := fleetService(t)
+	return cs
+}
+
+// fleetService is a session on the fixture fleet, through scripts/dev/fake-nix.
+func fleetService(t *testing.T) (*mcp.ClientSession, *core.Service) {
+	t.Helper()
 	cs, svc := session(t)
 	nix, _ := filepath.Abs("../../scripts/dev/fake-nix")
 	fixtures, _ := filepath.Abs("../core/testdata/fleet")
@@ -117,7 +124,7 @@ func fleetSession(t *testing.T) *mcp.ClientSession {
 	if _, err := svc.Write("flake.lock", string(lock), ""); err != nil {
 		t.Fatal(err)
 	}
-	return cs
+	return cs, svc
 }
 
 // haveBrotli says whether brotli, with which package search reads a release's
@@ -475,5 +482,41 @@ func TestRunCheckOfACommit(t *testing.T) {
 	}
 	if res := call(t, cs, "run_check", map[string]any{"commit": sha}, nil); !res.IsError || !strings.Contains(text(res), "already passed") {
 		t.Fatalf("second check: %s", text(res))
+	}
+}
+
+// status tells this server's free disk and memory; fleet_insights warns when
+// the disk is nearly full, and says so alone when nothing can be evaluated.
+func TestServerUse(t *testing.T) {
+	cs, svc := fleetService(t)
+	svc.Jobs.DiskPaths = []string{t.TempDir()}
+	svc.Jobs.MinFree = 1
+	var st struct {
+		Branch string
+		Server core.ServerUse
+	}
+	call(t, cs, "status", nil, &st)
+	if d := st.Server.Disks; st.Branch == "" || len(d) != 1 || d[0].Free == 0 || d[0].Total < d[0].Free || st.Server.MinFree != 1 || st.Server.Memory == 0 {
+		t.Fatalf("status %+v", st)
+	}
+	lowDisk := func(in []core.Insight) bool {
+		return slices.ContainsFunc(in, func(i core.Insight) bool { return i.ID == "server-disk-low" && i.Severity == "warning" })
+	}
+	var health struct{ Insights []core.Insight }
+	call(t, cs, "fleet_insights", nil, &health)
+	if lowDisk(health.Insights) {
+		t.Fatalf("plenty of room: %+v", health.Insights)
+	}
+	svc.Jobs.MinFree = 1 << 62 // more than any disk has
+	call(t, cs, "fleet_insights", nil, &health)
+	if !lowDisk(health.Insights) || len(health.Insights) < 2 {
+		t.Fatalf("an evaluated fleet on a full disk: %+v", health.Insights)
+	}
+	if _, err := svc.Write("hosts/new.nix", "{ }\n", ""); err != nil { // a tree not evaluated yet
+		t.Fatal(err)
+	}
+	call(t, cs, "fleet_insights", nil, &health)
+	if len(health.Insights) != 1 || !lowDisk(health.Insights) {
+		t.Fatalf("nothing can be evaluated: %+v", health.Insights)
 	}
 }

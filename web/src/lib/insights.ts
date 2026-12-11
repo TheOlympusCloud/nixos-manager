@@ -1,5 +1,6 @@
 // Fleet insights: grouping, wording and who a fix can reach.
-import type { Host, Insight } from './api'
+import type { Host, Insight, ServerUse } from './api'
+import { bytes } from './format'
 
 export const severities = ['error', 'warning', 'info'] as const
 export const severityLabel: Record<Insight['severity'], string> = { error: 'Needs attention', warning: 'Warnings', info: 'Suggestions' }
@@ -55,3 +56,11 @@ export function nixLines(i: Insight): string {
 
 /** Error and warning findings, for the badges. */
 export const serious = (insights: Insight[] | null) => (insights ?? []).filter((i) => i.severity !== 'info')
+
+/** "12.30 GiB free on /nix/store · 85.0 MiB memory (1.20 GiB with its Nix processes)"; low: a disk is under the space Nix jobs need. */
+export function serverUse(s: ServerUse): { text: string; low: boolean } {
+  const disks = s.disks.filter((d) => !d.error)
+  const memory = s.memory ? `${bytes(s.memory)} memory${s.serviceMemory ? ` (${bytes(s.serviceMemory)} with its Nix processes)` : ''}` : ''
+  const text = [...disks.map((d) => `${bytes(d.free)} free on ${d.path}`), memory].filter(Boolean).join(' · ')
+  return { text, low: disks.some((d) => d.free < s.minFree) }
+}

@@ -3,6 +3,7 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -59,6 +60,13 @@ type copyOut struct {
 // modulesOut wraps the module list: a tool's result is an object.
 type modulesOut struct {
 	Modules []core.FleetModule `json:"modules"`
+}
+
+// statusOut is the status tool's result: the working copy's, and this
+// server's own use of its host.
+type statusOut struct {
+	core.Status
+	Server core.ServerUse `json:"server"`
 }
 
 type jobOut struct {
@@ -193,8 +201,9 @@ func New(svc *core.Service, version string, scope auth.Scope) *mcp.Server {
 		return map[string]string{"content": out}, err
 	})
 
-	tool(s, "status", "Show the branch, ahead/behind counts and changed files (staged and unstaged), and whether the staged changes passed a check.", func(ctx context.Context, _ struct{}) (core.Status, error) {
-		return svc.Status(ctx)
+	tool(s, "status", "Show the branch, ahead/behind counts and changed files (staged and unstaged), and whether the staged changes passed a check. server is this server's own use: the free and total bytes of the file systems of the Nix store and of its data (no Nix job runs while one has less than minFree), and its memory in bytes (memory: this process; serviceMemory: its service, with the Nix processes it runs, when known).", func(ctx context.Context, _ struct{}) (statusOut, error) {
+		st, err := svc.Status(ctx)
+		return statusOut{st, svc.Jobs.Use()}, err
 	})
 	tool(s, "diff", "Show a unified diff of unstaged changes (default) or staged changes, optionally for one path.", func(ctx context.Context, in struct {
 		Path   string `json:"path,omitempty"`
@@ -331,13 +340,17 @@ func New(svc *core.Service, version string, scope auth.Scope) *mcp.Server {
 		}
 		return out, nil
 	})
-	tool(s, "fleet_insights", "Health and consistency findings for the fleet (evaluation errors, firewall, SSH hardening, garbage collection, outdated flake inputs, packages missing on one machine, failed, lagging or silent deployments, and the deployed branch's last commit when it has not passed a check: fix.check is that commit, for run_check), each with a suggested fix. noSshKey lists machines where no user has an SSH key: do not apply an SSH fix there before adding one, or nobody can log in.", func(ctx context.Context, _ struct{}) (map[string][]core.Insight, error) {
+	tool(s, "fleet_insights", "Health and consistency findings for the fleet (evaluation errors, firewall, SSH hardening, garbage collection, outdated flake inputs, packages missing on one machine, failed, lagging or silent deployments, the deployed branch's last commit when it has not passed a check: fix.check is that commit, for run_check; and server-disk-low when this server's own disk is nearly full, which refuses every Nix job), each with a suggested fix. noSshKey lists machines where no user has an SSH key: do not apply an SSH fix there before adding one, or nobody can log in.", func(ctx context.Context, _ struct{}) (map[string][]core.Insight, error) {
 		m, err := working(ctx)
+		if errors.Is(err, core.ErrDiskLow) { // nothing evaluates: say why
+			return map[string][]core.Insight{"insights": svc.Jobs.DiskInsights()}, nil
+		}
 		if err != nil {
 			return nil, err
 		}
 		ov, _ := svc.Deploys.Overview(ctx, m, time.Now()) // deployment findings are extra
-		return map[string][]core.Insight{"insights": core.Insights(m, ov.Machines, svc.Remote(ctx), svc.TipCheck(ctx, ov.Branch), time.Now())}, nil
+		in := core.Insights(m, ov.Machines, svc.Remote(ctx), svc.TipCheck(ctx, ov.Branch), time.Now())
+		return map[string][]core.Insight{"insights": append(in, svc.Jobs.DiskInsights()...)}, nil
 	})
 	tool(s, "deployments", "What each machine runs, as comin reports it after deploying: the last commit it deployed (or built and found unchanged) and when, a failure (phase eval, build or deploy) with what Nix said and comin's error, and how many commits it is behind the branch its comin follows (the main branch set in services.comin.remotes, or its testing branch, testing-<host> by default, when that is on top). States: current, behind, failed, unknown (its commit is not in this working copy: pull first), never (has not reported a deployment: the token or the url in modules/common.nix is missing, unless lastSeen shows its heartbeats). silent, whatever the state: no report or heartbeat for more than silentAfter hours (0: never flagged; 168 and behind for machines without heartbeats). system is what it last said it runs, boots and boots next, and whether a reboot is pending; expected is what its commit builds, as comin evaluates it, and drift is manual (it runs a system no deployment made: nixos-rebuild by hand or a rollback) or unfinished (a switch that stopped or failed partway). branch is the main branch most machines follow and commits are its newest. Each machine also names its main and testing branch (try_on_machine pushes to the latest). culprits, for a machine whose deployment failed on its main branch, are the commits since the last one it deployed, newest first: revert_commit with rev the newest culprit and since the machine's commit stages their inverse, which rolls it back. A push is a deploy: call this after pushing to watch the machines catch up.", func(ctx context.Context, _ struct{}) (core.DeployOverview, error) {
 		return svc.Deployments(ctx)
