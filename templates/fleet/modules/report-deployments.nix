@@ -78,7 +78,7 @@ in
       default = 3;
       readOnly = true;
       internal = true;
-      description = "What this module sends, so nixos-manager can offer a newer one: 2 adds the end of comin's log to a failure and reports commits comin cannot evaluate; 3 reads what the machine boots next from the profile the boot loader starts (comin never sets /nix/var/nix/profiles/system), adds the system comin last switched to, and stalledAfter. Copies without this option send deployments, builds and heartbeats only.";
+      description = "What this module sends, so nixos-manager can offer a newer one: 2 adds the end of comin's log to a failure and reports commits comin cannot evaluate; 3 reads what the machine boots next from its boot loader (comin never sets /nix/var/nix/profiles/system), adds the system comin last switched to, and stalledAfter. Copies without this option send deployments, builds and heartbeats only.";
     };
   };
 

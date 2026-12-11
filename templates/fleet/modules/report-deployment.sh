@@ -78,22 +78,59 @@ flush() {
   [[ ${#waiting[@]} -eq 0 ]]
 }
 
-# boot_default prints the system the boot loader starts by default. Installing
-# a system (switch-to-configuration switch or boot) makes it the default entry,
-# and what installs one sets a profile first: nixos-rebuild the system profile,
-# comin its own, system-profiles/comin, never the system one. So the profile
-# set last is the one the default entry boots.
-# shortcut: a switch that failed before installing the boot loader moved its
-# profile but not the default entry; read loader.conf or grub.cfg if that matters.
+# first_match prints the group v of the first line of file $2 that matches
+# the regular expression $1, or nothing.
+first_match() { jq -Rr --arg re "$1" 'capture($re) | .v' "$2" 2>/dev/null | head -n 1 || true; }
+
+# boot_default prints the system the boot loader starts next, from its own
+# configuration (comin installs systems through system-profiles/comin and
+# never sets /nix/var/nix/profiles/system, so no profile says it):
+# - systemd-boot: the entry set with bootctl set-oneshot or set-default (EFI
+#   variables), else loader.conf's default;
+# - GRUB: its first entry, NixOS's default, when grub.cfg's default is 0 and
+#   grub-reboot set no entry for the next boot;
+# - extlinux: its DEFAULT label;
+# - a container: the system /sbin/init starts.
+# It prints nothing when it cannot tell (another GRUB default, an entry it
+# cannot read, another boot loader): then nixos-manager says nothing about it.
 boot_default() {
-  local p last='' t latest=-1
-  for p in "$root/nix/var/nix/profiles/system" "$root"/nix/var/nix/profiles/system-profiles/*; do
-    if [[ -L $p && ! $p =~ -[0-9]+-link$ ]] && t=$(stat -c %Y "$p" 2>/dev/null) && ((t > latest)); then
-      latest=$t last=$p
+  local esp id='' var init='' toplevel='' sdboot=''
+  for esp in "$root/boot" "$root/efi" "$root/boot/efi"; do
+    [[ -r $esp/loader/loader.conf ]] || continue
+    sdboot=1
+    for var in LoaderEntryOneShot LoaderEntryDefault; do
+      var=$root/sys/firmware/efi/efivars/$var-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+      if [[ -z $id && -r $var ]]; then
+        # 4 bytes of attributes, then the name in UTF-16LE; entry names are ASCII.
+        id=$(tail -c +5 "$var" | tr -d '\0') || id=''
+      fi
+    done
+    if [[ -z $id ]]; then
+      id=$(first_match '^\s*default\s+(?<v>\S+)' "$esp/loader/loader.conf")
     fi
+    if [[ -n $id && $id != */* && $id != *'*'* ]]; then
+      toplevel=$(first_match '^\s*options\s(?:.*\s)?init=(?<v>/nix/store/\S+)/init(?:\s|$)' "$esp/loader/entries/${id%.conf}.conf")
+    fi
+    break
   done
-  if [[ -n $last ]]; then
-    link "${last#"$root"}"
+  if [[ -z $sdboot && -r $root/boot/grub/grub.cfg ]]; then
+    if [[ -z $(first_match '^next_entry=(?<v>.+)' "$root/boot/grub/grubenv") ]]; then
+      toplevel=$(jq -nRr '[inputs] as $l
+        | select([$l[] | capture("^\\s*set default=\"?(?<v>[^\"]*)\"?\\s*$").v | select(. != "${next_entry}")] == ["0"])
+        | first(range(0; $l | length) | select($l[.] | test("^\\s*menuentry\\s"))) as $i
+        | first($l[$i:][] | capture("\\sinit=(?<v>/nix/store/\\S+)/init(?:\\s|$)").v)' "$root/boot/grub/grub.cfg" 2>/dev/null) || toplevel=''
+    fi
+  elif [[ -z $sdboot && -r $root/boot/extlinux/extlinux.conf ]]; then
+    toplevel=$(jq -nRr '[inputs] as $l
+      | first($l[] | capture("^\\s*DEFAULT\\s+(?<v>\\S+)"; "i").v) as $d
+      | first(range(0; $l | length) | select(($l[.] | capture("^\\s*LABEL\\s+(?<v>\\S+)"; "i").v) == $d)) as $i
+      | first($l[$i + 1:][] | capture("^\\s*APPEND\\s(?:.*\\s)?init=(?<v>/nix/store/\\S+)/init(?:\\s|$)"; "i").v)' "$root/boot/extlinux/extlinux.conf" 2>/dev/null) || toplevel=''
+  elif [[ -z $sdboot ]] && init=$(readlink "$root/sbin/init" 2>/dev/null) && [[ $init == /nix/store/*/init ]]; then
+    toplevel=${init%/init} # lxc-container.nix links /sbin/init to the installed system's init
+  fi
+  # Only a system's store path: the manager refuses a whole report with anything else.
+  if [[ $toplevel =~ ^/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+$ ]]; then
+    printf '%s\n' "$toplevel"
   fi
 }
 

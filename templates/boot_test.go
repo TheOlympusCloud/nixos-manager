@@ -67,13 +67,16 @@ func TestBootDefaultReachesHealth(t *testing.T) {
 		return core.Insight{}
 	}
 
-	now := time.Now()
-	templates.ProfileAt(t, root, "system", older, now.Add(-48*time.Hour))
-	templates.ProfileAt(t, root, "system-profiles/comin", cominSys, now.Add(-time.Hour))
+	templates.ProfileLink(t, root, "system", older)
+	templates.ProfileLink(t, root, "system-profiles/comin", cominSys)
+	templates.Put(t, root, "boot/loader/loader.conf", "default nixos-comin-generation-12.conf\n")
+	templates.Put(t, root, "boot/loader/entries/nixos-comin-generation-12.conf", templates.SdEntry(cominSys))
+	templates.Put(t, root, "boot/loader/entries/nixos-generation-3.conf", templates.SdEntry(older))
 	if in := health(); in.ID != "" {
 		t.Errorf("pi boots what comin switched to: %+v", in)
 	}
-	templates.ProfileAt(t, root, "system", older, now) // nixos-rebuild switch --rollback, say
+	// bootctl set-default nixos-generation-3.conf, say.
+	templates.Put(t, root, "sys/firmware/efi/efivars/LoaderEntryDefault-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f", templates.EfiVar("nixos-generation-3.conf"))
 	if in := health(); in.Title != "pi will boot an older system" || strings.Join(in.Hosts, ",") != "pi" || !strings.Contains(in.Detail, older) {
 		t.Errorf("pi boots an older system next: %+v", in)
 	}

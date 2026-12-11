@@ -70,8 +70,8 @@ type ReportIn struct {
 	Error      string `json:"error"`
 	Generation string `json:"generation"`
 	// What the machine runs (/run/current-system), booted (/run/booted-system)
-	// and boots next (the profile set last, which the boot loader's default
-	// entry starts); older report scripts send none, and read the system
+	// and boots next (its boot loader's default entry; "" when the script
+	// cannot tell); older report scripts send none, and read the system
 	// profile, which comin never sets.
 	Current string `json:"current"`
 	Booted  string `json:"booted"`

@@ -958,14 +958,18 @@ there (`systemctl restart comin`) or push a new commit.
 
 Every 15 minutes each machine also sends a heartbeat with the system it runs,
 the one it booted, the one it boots next, and the one comin last switched to on
-its main branch. What it boots next is the system of the profile set last:
-installing a system (`switch-to-configuration switch` or `boot`) makes it the
-boot loader's default entry, `nixos-rebuild` sets `/nix/var/nix/profiles/system`
-first, and comin sets its own, `/nix/var/nix/profiles/system-profiles/comin`,
-never the system one (a trial on a testing branch sets none). When the boot
-default is not what comin switched to (someone ran `nixos-rebuild switch` or
-`boot` there after comin, or rolled back), Health says the machine will boot an
-older system. A machine that has not reported for
+its main branch. comin installs systems through its own profile,
+`/nix/var/nix/profiles/system-profiles/comin`, and never sets
+`/nix/var/nix/profiles/system` (a trial on a testing branch sets neither), so
+what a machine boots next is read from its boot loader: systemd-boot's entry
+set with `bootctl set-oneshot` or `set-default`, else `loader.conf`'s default;
+GRUB's first entry when `grub.cfg`'s default is `0` and `grub-reboot` set
+nothing; extlinux's `DEFAULT` label; or, in a container, what `/sbin/init`
+starts. When it cannot tell (another GRUB default, another boot loader), the
+heartbeat says nothing about it. When the boot default is not what comin
+switched to (someone ran `nixos-rebuild switch` or `boot` there after comin,
+rolled back, or picked another entry with `bootctl`), Health says the machine
+will boot an older system. A machine that has not reported for
 `fleet.deployReport.silentAfter` hours (2 by default) is flagged as silent,
 whatever its deployment state: an up-to-date machine that dies no longer stays
 green. Set `silentAfter = null;` on a machine that is often off, such as a
