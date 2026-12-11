@@ -484,7 +484,9 @@ func since(s NotifySettings, channel string) time.Time {
 // fleetEvents looks at the latest update of the inputs, at the deployments,
 // as Health does (with the working copy's machines), and at the commit the
 // fleet's branch points at, which is what the machines deploy: whether it
-// evaluates, and which of its releases and inputs ended.
+// evaluates, and which of its releases and inputs ended. In light mode it
+// evaluates nothing: the machines report what fails to evaluate on them, and
+// the releases are the ones of the model at hand (FleetModel).
 func (n *Notifier) fleetEvents(ctx context.Context, now time.Time) ([]Event, map[string]bool) {
 	looked := map[string]bool{}
 	var out []Event
@@ -492,8 +494,9 @@ func (n *Notifier) fleetEvents(ctx context.Context, now time.Time) ([]Event, map
 		looked["update"] = true
 		out = u.events(ctx)
 	}
-	working, _, err := n.Svc.Jobs.Model(ctx, "working")
-	if err != nil || working == nil || working.Error != "" || n.Svc.Deploys == nil {
+	light := n.Svc.Jobs.Light()
+	working := n.Svc.Jobs.FleetModel(ctx)
+	if (working == nil && !light) || (working != nil && working.Error != "") || n.Svc.Deploys == nil {
 		return out, looked // without the fleet's machines nothing else is certain
 	}
 	ov, err := n.Svc.Deploys.Overview(ctx, working, now)
@@ -502,6 +505,13 @@ func (n *Notifier) fleetEvents(ctx context.Context, now time.Time) ([]Event, map
 	}
 	looked["deploy"] = true
 	out = append(out, deployEvents(working, ov, now)...)
+	if light {
+		if working != nil {
+			looked["eval"] = true
+			out = append(out, eolEvents(working, now)...)
+		}
+		return out, looked
+	}
 	if len(ov.Commits) == 0 {
 		return out, looked
 	}
@@ -520,20 +530,27 @@ func (n *Notifier) fleetEvents(ctx context.Context, now time.Time) ([]Event, map
 	}
 	looked["eval"] = true
 	out = append(out, evalEvents(ov.Branch, tip, m)...)
+	return append(out, eolEvents(m, now)...), looked
+}
+
+// eolEvents are the releases and flake inputs of m that ended or end soon.
+func eolEvents(m *Model, now time.Time) []Event {
+	var out []Event
 	for _, in := range Insights(m, nil, "", nil, now) {
 		if in.ID == "release-eol" || in.ID == "release-eol-soon" || strings.HasPrefix(in.ID, "input-eol:") {
 			out = append(out, Event{Key: "eol:" + in.ID + ":" + in.Title, Kind: "eol", Severity: in.Severity, Title: in.Title,
 				Message: in.Detail, Hosts: in.Hosts, Link: "#/health"})
 		}
 	}
-	return out, looked
+	return out
 }
 
-// deployEvents are the failed, stuck and silent machines of the fleet.
+// deployEvents are the failed, stuck and silent machines of the fleet, or of
+// every machine that reports when the fleet's machines are not known (nil m).
 func deployEvents(m *Model, ov DeployOverview, now time.Time) []Event {
 	var out []Event
 	for _, d := range ov.Machines {
-		if !slices.ContainsFunc(m.Hosts, func(h Host) bool { return h.Name == d.Host }) && !slices.Contains(m.Darwin, d.Host) {
+		if m != nil && !slices.ContainsFunc(m.Hosts, func(h Host) bool { return h.Name == d.Host }) && !slices.Contains(m.Darwin, d.Host) {
 			continue // not in this fleet (any more)
 		}
 		hosts := []string{d.Host}

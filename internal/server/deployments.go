@@ -16,8 +16,7 @@ import (
 // deploymentRoutes are the routes of the Deployments view.
 func (s *Server) deploymentRoutes(api *http.ServeMux) {
 	api.HandleFunc("GET /api/deployments", get(func(r *http.Request) (any, error) {
-		m, _, _ := s.Svc.Jobs.Model(r.Context(), "working") // nil while it is evaluated
-		return s.Svc.Deploys.Overview(r.Context(), m, time.Now())
+		return s.Svc.Deployments(r.Context())
 	}))
 	api.HandleFunc("GET /api/deployments/token", get(func(r *http.Request) (any, error) {
 		t, err := s.Svc.Deploys.HostToken(r.URL.Query().Get("host"))
@@ -37,8 +36,7 @@ func (s *Server) deploymentRoutes(api *http.ServeMux) {
 		return s.Svc.Deploys.MachineDependencies(r.PathValue("host"))
 	}))
 	api.HandleFunc("GET /api/dependencies", get(func(r *http.Request) (any, error) {
-		m, _, _ := s.Svc.Jobs.Model(r.Context(), "working") // nil while it is evaluated
-		return s.Svc.Deploys.FleetDependencies(m), nil
+		return s.Svc.Deploys.FleetDependencies(s.Svc.Jobs.FleetModel(r.Context())), nil
 	}))
 }
 

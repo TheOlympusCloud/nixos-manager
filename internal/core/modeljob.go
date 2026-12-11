@@ -197,6 +197,36 @@ func (js *Jobs) Model(ctx context.Context, at string) (*Model, *Job, error) {
 
 func emptyModel() *Model { return &Model{Hosts: []Host{}, Homes: []Home{}, Inputs: []Input{}} }
 
+// FleetModel is the working copy's model for what works without one
+// (Deployments, dependencies, the notifier): nil while it is evaluated. In
+// light mode they start no evaluation: it is the working copy's model when a
+// view had it evaluated, else the newest one evaluated, else nil.
+func (js *Jobs) FleetModel(ctx context.Context) *Model {
+	if !js.Light() {
+		m, _, _ := js.Model(ctx, "working")
+		return m
+	}
+	tree, err := js.Repo.WorkingTree(ctx)
+	if err == nil && tree == "" {
+		return emptyModel()
+	}
+	js.mu.Lock()
+	defer js.mu.Unlock()
+	if err == nil {
+		if m := js.models[tree]; m != nil {
+			return m
+		}
+		if m := js.loadModel(tree); m != nil { // evaluated before a restart
+			js.keepModel(tree, m)
+			return m
+		}
+	}
+	if n := len(js.modelOrder); n > 0 {
+		return js.models[js.modelOrder[n-1]]
+	}
+	return nil
+}
+
 // coalesced says whether key is a view whose tree moves on (the working copy,
 // the last commit, what a push lands on): a newer request for it skips the
 // older ones still waiting. A commit's or a check's never are.

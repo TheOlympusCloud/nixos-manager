@@ -32,7 +32,8 @@ type SystemEval struct {
 // git+file://<working copy>?rev=<commit>, so self.rev and its friends are
 // the ones the machine sees. A commit never changes, so a result is kept;
 // a failure only for systemRetry. The results are also kept over a restart
-// (PersistEvaluations).
+// (PersistEvaluations). In light mode nothing is evaluated: the machines
+// evaluate their commits themselves, and only the systems known are returned.
 func (js *Jobs) ExpectedSystems(commit string, hosts []string) map[string]SystemEval {
 	out := map[string]SystemEval{}
 	if !reportSHA.MatchString(commit) {
@@ -51,7 +52,7 @@ func (js *Jobs) ExpectedSystems(commit string, hosts []string) map[string]System
 			missing = append(missing, h)
 		}
 	}
-	if len(missing) > 0 {
+	if len(missing) > 0 && !js.Light() {
 		js.enqueue(JobRequest{Kind: "system", Hosts: missing}, commit, "system:"+commit) // a full queue: the next request asks again
 	}
 	return out

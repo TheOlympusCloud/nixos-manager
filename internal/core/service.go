@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"strings"
+	"time"
 )
 
 // Service is the one entry point for the web API and the MCP server, so both
@@ -44,6 +45,12 @@ func mayForce(ctx context.Context, what string) error {
 		return errorf(ErrForbidden, "only the person logged in to the web UI can %s without a check", what)
 	}
 	return nil
+}
+
+// Deployments is what the machines report, for the fleet's machines as far
+// as they are known without evaluating them in light mode (FleetModel).
+func (s *Service) Deployments(ctx context.Context) (DeployOverview, error) {
+	return s.Deploys.Overview(ctx, s.Jobs.FleetModel(ctx), time.Now())
 }
 
 // Status adds whether the staged changes passed a check, and what it built.
