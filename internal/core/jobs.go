@@ -44,6 +44,9 @@ type Jobs struct {
 	// lane together (slot). Each machine is a whole NixOS evaluation, which can
 	// take a gigabyte of memory. Set it before the first job.
 	EvalJobs int
+	// Releases is the bucket of NixOS releases package search reads
+	// (NixOSReleases when ""); tests serve their own.
+	Releases string
 	// DiskPaths are where Nix and this server write: no Nix job is queued while
 	// one has less than MinFree bytes left (roomForNix).
 	DiskPaths []string

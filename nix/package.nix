@@ -6,6 +6,7 @@
   makeWrapper,
   git,
   openssh,
+  brotli,
   nixd,
   nixfmt,
   sops,
@@ -59,6 +60,8 @@ buildGoModule {
       lib.makeBinPath [
         git
         openssh
+        # Package search reads the package list of the nixpkgs release, packages.json.br.
+        brotli
         nixd
         nixfmt
         # The fleet's secrets (Settings → Secrets).

@@ -404,7 +404,7 @@ func New(svc *core.Service, version string, scope auth.Scope) *mcp.Server {
 		svc.Jobs.AddClosures(ctx, head, work, hosts)
 		return map[string]any{"hosts": hosts}, nil
 	})
-	tool(s, "search_packages", "Search the nixpkgs the flake locks. The first search builds the index, which can take minutes.", func(ctx context.Context, in struct {
+	tool(s, "search_packages", "Search the packages of the nixpkgs the flake locks, from the package list its NixOS channel release published (nothing is evaluated). The first search downloads it, in seconds. A nixpkgs revision no channel released (pinned by hand) has no index: the error says so.", func(ctx context.Context, in struct {
 		Query string `json:"query"`
 		Limit int    `json:"limit,omitempty"`
 	}) (map[string][]core.PackageResult, error) {

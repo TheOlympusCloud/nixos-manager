@@ -2,13 +2,18 @@ package core
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"net/http"
+	"net/url"
 	"os/exec"
 	"slices"
 	"strings"
@@ -32,18 +37,29 @@ type OptionDoc struct {
 	ReadOnly    bool    `json:"readOnly"`
 }
 
-// nixpkgsRef is the exact nixpkgs the flake locks, so package search matches
-// what the machines get. Without a lock it falls back to the registry.
-func nixpkgsRef(lock []byte) string {
+// lockedNixpkgs is the nixpkgs input of flake.lock: what it pins, and what
+// flake.nix asked for (its channel branch, such as nixos-26.05). ok is false
+// without one.
+func lockedNixpkgs(lock []byte) (locked, original lockRef, ok bool) {
 	var l flakeLock
 	if json.Unmarshal(lock, &l) != nil {
-		return "nixpkgs"
+		return locked, original, false
 	}
 	var node string
 	if json.Unmarshal(l.Nodes[l.Root].Inputs["nixpkgs"], &node) != nil {
+		return locked, original, false
+	}
+	n, ok := l.Nodes[node]
+	return n.Locked, n.Original, ok
+}
+
+// nixpkgsRef is the exact nixpkgs the flake locks, so package search matches
+// what the machines get. Without a lock it falls back to the registry.
+func nixpkgsRef(lock []byte) string {
+	in, _, ok := lockedNixpkgs(lock)
+	if !ok {
 		return "nixpkgs"
 	}
-	in := l.Nodes[node].Locked
 	switch in.Type {
 	case "github", "gitlab", "sourcehut":
 		return fmt.Sprintf("%s:%s/%s/%s", in.Type, in.Owner, in.Repo, in.Rev)
@@ -295,31 +311,9 @@ func (js *Jobs) runIndex(ctx context.Context, job *Job) (err error) {
 	}()
 	switch job.Req.Kind {
 	case "packages":
-		ref := nixpkgsRef(js.lockFile())
-		fmt.Fprintf(job, "Indexing the packages of %s; the first time this takes a few minutes.\n", ref)
-		cmd := js.nixCmd(ctx, js.nixArgs("search", "--json", ref, "^")...)
-		var stdout bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &stdout, job
-		if err := cmd.Run(); err != nil {
-			var ee *exec.ExitError
-			if !errors.As(err, &ee) {
-				return fmt.Errorf("cannot run nix (%v); is Nix installed?", err)
-			}
+		idx, err := js.releasePackages(ctx, job)
+		if err != nil {
 			return err
-		}
-		var raw map[string]PackageResult
-		if err := json.Unmarshal(stdout.Bytes(), &raw); err != nil {
-			return fmt.Errorf("unexpected nix search output: %v", err)
-		}
-		idx := make([]PackageResult, 0, len(raw))
-		for key, p := range raw {
-			// legacyPackages.<system>.<attr> or packages.<system>.<attr>
-			if parts := strings.SplitN(key, ".", 3); len(parts) == 3 {
-				p.Attr = parts[2]
-			} else {
-				p.Attr = key
-			}
-			idx = append(idx, p)
 		}
 		fmt.Fprintf(job, "Indexed %d packages.\n", len(idx))
 		js.mu.Lock()
@@ -342,4 +336,185 @@ func (js *Jobs) runIndex(ctx context.Context, job *Job) (err error) {
 		js.mu.Unlock()
 	}
 	return nil
+}
+
+// NixOSReleases is the bucket NixOS channels publish their releases in: each
+// has packages.json.br, every package of its nixpkgs revision, so searching
+// them needs no evaluation of nixpkgs here.
+const NixOSReleases = "https://nix-releases.s3.amazonaws.com"
+
+const (
+	maxReleasePages = 50       // of 1000 releases: every channel's whole history
+	maxPackageList  = 64 << 20 // compressed; a release's is about 9 MB
+	maxPackageJSON  = 2 << 30  // its JSON, about 350 MB
+)
+
+// releasePackages reads the package list of the NixOS release of the locked
+// nixpkgs: the release its channel published of that revision.
+func (js *Jobs) releasePackages(ctx context.Context, job *Job) ([]PackageResult, error) {
+	locked, original, _ := lockedNixpkgs(js.lockFile())
+	channel := cmp.Or(original.Ref, locked.Ref)
+	if locked.Rev == "" || releaseDir(channel) == "" {
+		return nil, errorf(ErrNotFound, "no package index for this revision: flake.lock does not pin nixpkgs to a NixOS channel (such as github:NixOS/nixpkgs/nixos-26.05), whose releases list their packages")
+	}
+	fmt.Fprintf(job, "Looking for the %s release of nixpkgs %.12s.\n", channel, locked.Rev)
+	rel, err := js.releaseOf(ctx, releaseDir(channel), locked.Rev)
+	if err != nil {
+		return nil, fmt.Errorf("cannot list the releases of %s: %w", channel, err)
+	}
+	if rel == "" {
+		return nil, errorf(ErrNotFound, "no package index for this revision: %s has no release of nixpkgs %.12s (pinned by hand, or too old); update nixpkgs to search its packages", channel, locked.Rev)
+	}
+	u := cmp.Or(js.Releases, NixOSReleases) + "/" + rel + "packages.json.br"
+	fmt.Fprintf(job, "Reading %s.\n", u)
+	body, err := js.get(ctx, u)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "brotli", "-dc")
+	cmd.Stdin = io.LimitReader(body, maxPackageList)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("cannot run brotli (%v); is it installed?", err)
+	}
+	idx, err := parsePackages(io.LimitReader(out, maxPackageJSON))
+	if err != nil {
+		cancel() // stops brotli, which may still be writing
+	}
+	if werr := cmd.Wait(); err == nil && werr != nil {
+		err = fmt.Errorf("brotli: %v %s", werr, strings.TrimSpace(stderr.String()))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading the package list of %s: %w", rel, err)
+	}
+	return idx, nil
+}
+
+// releaseDir is where the releases of a channel are: nixos-26.05 in
+// nixos/26.05/, nixos-unstable-small in nixos/unstable-small/,
+// nixpkgs-unstable in nixpkgs/. "" for a branch that is no channel.
+func releaseDir(channel string) string {
+	switch {
+	case channel == "nixpkgs-unstable":
+		return "nixpkgs/"
+	case strings.HasPrefix(channel, "nixos-"):
+		return "nixos/" + strings.TrimPrefix(channel, "nixos-") + "/"
+	case strings.HasPrefix(channel, "nixpkgs-"):
+		return "nixpkgs/" + strings.TrimPrefix(channel, "nixpkgs-") + "/"
+	}
+	return ""
+}
+
+// releaseOf finds the release in dir of nixpkgs rev, named <name>.<short
+// rev>/, in the bucket's listing; "" when there is none.
+func (js *Jobs) releaseOf(ctx context.Context, dir, rev string) (string, error) {
+	marker := ""
+	for range maxReleasePages {
+		q := url.Values{"delimiter": {"/"}, "prefix": {dir}, "marker": {marker}}
+		body, err := js.get(ctx, cmp.Or(js.Releases, NixOSReleases)+"/?"+q.Encode())
+		if err != nil {
+			return "", err
+		}
+		var page struct {
+			Prefixes   []string `xml:"CommonPrefixes>Prefix"`
+			Truncated  bool     `xml:"IsTruncated"`
+			NextMarker string   `xml:"NextMarker"`
+		}
+		err = xml.NewDecoder(io.LimitReader(body, 4<<20)).Decode(&page)
+		body.Close()
+		if err != nil {
+			return "", fmt.Errorf("unexpected listing: %v", err)
+		}
+		for _, p := range page.Prefixes {
+			name := strings.TrimSuffix(p, "/")
+			if i := strings.LastIndexByte(name, '.'); i >= 0 && len(name)-i > 7 && strings.HasPrefix(rev, name[i+1:]) {
+				return p, nil
+			}
+		}
+		if !page.Truncated || page.NextMarker == "" {
+			break
+		}
+		marker = page.NextMarker
+	}
+	return "", nil
+}
+
+// get fetches u, failing on any status but 200.
+func (js *Jobs) get(ctx context.Context, u string) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, fmt.Errorf("%s: %s", u, resp.Status)
+	}
+	return resp.Body, nil
+}
+
+// parsePackages reads a release's packages.json, {"packages": {attr: {pname,
+// version, meta: {description}}}}, one package at a time: it is hundreds of
+// megabytes, of which the index keeps a few dozen.
+func parsePackages(r io.Reader) ([]PackageResult, error) {
+	dec := json.NewDecoder(r)
+	delim := func(want json.Delim) error {
+		if t, err := dec.Token(); err != nil {
+			return err
+		} else if t != want {
+			return fmt.Errorf("unexpected %v, want %v", t, want)
+		}
+		return nil
+	}
+	if err := delim('{'); err != nil {
+		return nil, err
+	}
+	var idx []PackageResult
+	for dec.More() {
+		k, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		if k != "packages" {
+			if err := dec.Decode(&json.RawMessage{}); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if err := delim('{'); err != nil {
+			return nil, err
+		}
+		for dec.More() {
+			attr, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			var p struct {
+				Pname, Version string
+				Meta           struct{ Description string }
+			}
+			if err := dec.Decode(&p); err != nil {
+				return nil, fmt.Errorf("package %v: %w", attr, err)
+			}
+			idx = append(idx, PackageResult{Attr: fmt.Sprint(attr), Pname: p.Pname, Version: p.Version, Description: p.Meta.Description})
+		}
+		if err := delim('}'); err != nil {
+			return nil, err
+		}
+	}
+	if len(idx) == 0 {
+		return nil, errors.New("it lists no packages")
+	}
+	return idx, nil
 }

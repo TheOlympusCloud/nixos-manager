@@ -25,6 +25,7 @@ func fleetService(t *testing.T, fixtures string) *Service {
 	nix, _ := filepath.Abs("../../scripts/dev/fake-nix")
 	dir, _ := filepath.Abs(fixtures)
 	s.Jobs.Nix = nix
+	s.Jobs.Releases = releases(t)
 	t.Setenv("NIXMGR_FAKE_FIXTURES", dir)
 	lock, err := os.ReadFile("testdata/fleet/flake.lock")
 	if err != nil {

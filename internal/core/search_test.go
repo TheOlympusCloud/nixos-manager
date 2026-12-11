@@ -2,9 +2,77 @@ package core
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 )
+
+// haveBrotli says whether brotli, with which package search reads a release's
+// package list, is on PATH, as the package and the Docker image put it. CI
+// must have it; elsewhere the package search is left untested.
+func haveBrotli(t *testing.T) bool {
+	t.Helper()
+	if _, err := exec.LookPath("brotli"); err == nil {
+		return true
+	}
+	if os.Getenv("CI") != "" {
+		t.Fatal("brotli is not on PATH")
+	}
+	t.Log("brotli is not on PATH: the package search is not tested")
+	return false
+}
+
+// releases serves testdata/releases as the bucket of NixOS releases: a
+// listing of nixos/26.05/, and the package list of the release of the
+// nixpkgs testdata/fleet/flake.lock pins.
+func releases(t *testing.T) string {
+	srv := httptest.NewServer(http.FileServer(http.Dir("testdata/releases")))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// The package index comes from the package list the locked nixpkgs's NixOS
+// release published: nothing is evaluated. A revision no channel released has
+// no index, and says so.
+func TestPackageIndexFromTheRelease(t *testing.T) {
+	ctx := context.Background()
+	s := fleetService(t, "testdata/fleet")
+	calls := filepath.Join(t.TempDir(), "calls")
+	s.Jobs.Nix = script(t, "nix", "#!/bin/sh\necho \"$*\" >> "+calls+"\nexit 1\n")
+	if haveBrotli(t) {
+		_, job, err := s.Jobs.SearchPackages(ctx, "fire", 10)
+		ok(t, err)
+		if info := wait(t, job); info.State != "passed" || !strings.Contains(info.Output, "nixos-26.05.1234.9e1f0a2b3c4d/packages.json.br") {
+			t.Fatalf("index: %+v", info)
+		}
+		res, _, err := s.Jobs.SearchPackages(ctx, "fire", 10)
+		want := PackageResult{Attr: "firefox", Pname: "firefox", Version: "145.0", Description: "Web browser built from Firefox source tree"}
+		if err != nil || len(res) != 2 || res[0] != want {
+			t.Fatalf("results %+v %v", res, err)
+		}
+		if _, err := os.Stat(calls); !os.IsNotExist(err) {
+			t.Fatalf("nix ran: %s", fileOf(t, calls))
+		}
+	}
+
+	lock := strings.Replace(fileText(t, s.Repo, "flake.lock"), "9e1f0a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f", "1234567890abcdef1234567890abcdef12345678", 1)
+	write(t, s.Repo, "flake.lock", lock)
+	_, job, _ := s.Jobs.SearchPackages(ctx, "fire", 10)
+	wait(t, job)
+	_, _, err := s.Jobs.SearchPackages(ctx, "fire", 10)
+	if err == nil || !strings.Contains(err.Error(), "no package index for this revision: nixos-26.05 has no release of nixpkgs 1234567890ab") {
+		t.Fatalf("an unreleased revision: %v", err)
+	}
+	for channel, dir := range map[string]string{"nixos-26.05": "nixos/26.05/", "nixos-unstable-small": "nixos/unstable-small/", "nixpkgs-unstable": "nixpkgs/", "nixpkgs-26.05-darwin": "nixpkgs/26.05-darwin/", "master": "", "": ""} {
+		if got := releaseDir(channel); got != dir {
+			t.Errorf("%q: %q, want %q", channel, got, dir)
+		}
+	}
+}
 
 func TestNixpkgsRef(t *testing.T) {
 	lock, _ := os.ReadFile("testdata/fleet/flake.lock")
@@ -66,14 +134,16 @@ func TestSearchIndexesBuildInTheBackground(t *testing.T) {
 	ctx := context.Background()
 	s := fleetService(t, "testdata/fleet")
 
-	res, job, err := s.Jobs.SearchPackages(ctx, "fire", 10)
-	if err != nil || res != nil || job == nil || job.Req.Kind != "packages" {
-		t.Fatalf("first package search: %v %v %v", res, job, err)
-	}
-	wait(t, job)
-	res, job, err = s.Jobs.SearchPackages(ctx, "fire", 10)
-	if err != nil || job != nil || len(res) != 2 || res[0].Attr != "firefox" || res[0].Version != "145.0" {
-		t.Fatalf("package results %+v %v %v", res, job, err)
+	if haveBrotli(t) {
+		res, job, err := s.Jobs.SearchPackages(ctx, "fire", 10)
+		if err != nil || res != nil || job == nil || job.Req.Kind != "packages" {
+			t.Fatalf("first package search: %v %v %v", res, job, err)
+		}
+		wait(t, job)
+		res, job, err = s.Jobs.SearchPackages(ctx, "fire", 10)
+		if err != nil || job != nil || len(res) != 2 || res[0].Attr != "firefox" || res[0].Version != "145.0" {
+			t.Fatalf("package results %+v %v %v", res, job, err)
+		}
 	}
 
 	opts, job, err := s.Jobs.SearchOptions(ctx, "workstation", "services.openssh", 10)
@@ -91,7 +161,8 @@ func TestSearchIndexesBuildInTheBackground(t *testing.T) {
 
 func TestSearchIndexFailureIsReportedOnce(t *testing.T) {
 	ctx := context.Background()
-	s := fleetService(t, t.TempDir()) // no fixtures: nix search fails
+	s := fleetService(t, "testdata/fleet")
+	write(t, s.Repo, "flake.lock", `{"nodes":{"root":{"inputs":{"nixpkgs":"np"}},"np":{"locked":{"type":"github","owner":"NixOS","repo":"nixpkgs","rev":"abc"}}},"root":"root"}`)
 	_, job, _ := s.Jobs.SearchPackages(ctx, "git", 10)
 	wait(t, job)
 	_, job, err := s.Jobs.SearchPackages(ctx, "git", 10)

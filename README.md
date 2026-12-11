@@ -1946,6 +1946,10 @@ go test -race ./...
 go build ./cmd/nixos-manager
 ```
 
+Package search reads a NixOS release's package list with `brotli`, which the
+package and the Docker image put on `PATH`; without it on yours, the tests
+leave package search untested (CI, where `CI` is set, fails instead).
+
 CI (`.github/workflows/ci.yml`) runs all of this on every branch push and
 nightly on `main`: Go, web, the stubbed end-to-end run and ShellCheck, the tests
 and the end-to-end run below with real Nix, and `scripts/docker-smoke.sh`, which

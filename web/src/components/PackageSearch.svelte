@@ -144,7 +144,7 @@
         <p class="error-text pad" role="alert">{error}</p>
       {:else if indexJob}
         <div class="indexing" role="status">
-          <p><span class="dot busy"></span> <strong>Indexing nixpkgs…</strong> The first search reads every package of the pinned nixpkgs; this takes a few minutes with real Nix. You can keep this dialog open or come back later.</p>
+          <p><span class="dot busy"></span> <strong>Indexing nixpkgs…</strong> The first search downloads the package list of the pinned nixpkgs's NixOS release, in seconds.</p>
           <div class="log" use:frame={'square'}>{#key indexJob}<JobLog jobId={indexJob} compact />{/key}</div>
         </div>
       {:else if loading && !results}

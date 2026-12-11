@@ -698,6 +698,9 @@ func fleetEnv(t *testing.T) *env {
 	fixtures, _ := filepath.Abs("../core/testdata/fleet")
 	t.Setenv("NIXMGR_FAKE_FIXTURES", fixtures)
 	e.svc.Jobs.Nix = nix
+	releases := httptest.NewServer(http.FileServer(http.Dir("../core/testdata/releases"))) // the package lists of NixOS releases
+	t.Cleanup(releases.Close)
+	e.svc.Jobs.Releases = releases.URL
 	lock, _ := os.ReadFile("../core/testdata/fleet/flake.lock")
 	if _, err := e.svc.Write("flake.lock", string(lock), ""); err != nil {
 		t.Fatal(err)
@@ -919,6 +922,21 @@ func TestFleetModulesOverHTTP(t *testing.T) {
 	}
 }
 
+// haveBrotli says whether brotli, with which package search reads a release's
+// package list, is on PATH, as the package and the Docker image put it. CI
+// must have it; elsewhere the package search is left untested.
+func haveBrotli(t *testing.T) bool {
+	t.Helper()
+	if _, err := exec.LookPath("brotli"); err == nil {
+		return true
+	}
+	if os.Getenv("CI") != "" {
+		t.Fatal("brotli is not on PATH")
+	}
+	t.Log("brotli is not on PATH: the package search is not tested")
+	return false
+}
+
 func TestSearchOverHTTP(t *testing.T) {
 	e := fleetEnv(t)
 	e.login(t)
@@ -926,9 +944,11 @@ func TestSearchOverHTTP(t *testing.T) {
 		State   string
 		Results []core.PackageResult
 	}
-	e.ready(t, "/api/search/packages?q=fire&limit=5", &pk)
-	if pk.State != "ready" || len(pk.Results) == 0 || pk.Results[0].Attr != "firefox" {
-		t.Fatalf("package search %+v", pk)
+	if haveBrotli(t) {
+		e.ready(t, "/api/search/packages?q=fire&limit=5", &pk)
+		if pk.State != "ready" || len(pk.Results) == 0 || pk.Results[0].Attr != "firefox" {
+			t.Fatalf("package search %+v", pk)
+		}
 	}
 	var op struct {
 		State   string
