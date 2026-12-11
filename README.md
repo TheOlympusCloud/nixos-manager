@@ -143,7 +143,9 @@ An MCP server gives automation the same features.
   cannot. Passed checks are kept in `$NIXMGR_DATA/checks.json`, so a restart
   does not ask for them again; checks passed before checks built the machines
   only evaluated, and must run again. Checks run one at a time in their own
-  queue, so a long check never holds up the fleet views, search, Lock or Update.
+  queue, so a long check never holds up package search, Lock or Update; the
+  fleet views wait only while its Nix process runs, as one evaluation runs at a
+  time ([What it needs](#what-it-needs)).
   With `checks.build = true`, the systems they build can be served to the
   machines as a [binary cache](#binary-cache).
 - **Checks that only evaluate**, the default (`services.nixos-manager.checks.build = false;`,
@@ -252,20 +254,17 @@ container's own nixpkgs, which needs Go 1.26: NixOS 26.05 or newer.
    - `--ostype nixos` makes Proxmox hand the network to systemd-networkd, as the
      image expects. `--features nesting=1` is required: systemd's service
      sandboxing and Nix's build sandbox need it.
-   - Size: every machine is a full NixOS evaluation, so memory goes first.
-     4 GB RAM is a good start (8 GB past a dozen machines). The server only
-     evaluates by default and each machine builds itself, so 30 GB of disk
-     holds the container's system and a few nixpkgs revisions with room to
-     spare. `services.nixos-manager.checks.build = true;` makes checks build
+   - Size: the command above leaves room. In the default mode the server
+     should need about 1 core, 2 GB of RAM and 15 GB of disk, an estimate:
+     measure yours with `scripts/footprint.sh` before you make the container
+     smaller ([What it needs](#what-it-needs)). Each NixOS evaluation takes
+     about 1 GB, and the server runs one at a time.
+     `services.nixos-manager.checks.build = true;` makes checks build
      every changed machine here: then size the disk for all their systems
-     (a gaming desktop with Steam and the NVIDIA driver takes several GB). An
+     (a gaming desktop with Steam and the NVIDIA driver takes several GB), and
+     give it more cores. An
      [installer ISO](#install-from-an-installer-iso) is always built here, and
      the last 3 are kept, about 1 GB each.
-     More cores make checks faster. The fleet views evaluate two machines at once (about 1 GB
-     each), and a check can run next to them, as can one evaluation of what a
-     newly deployed machine should run (Deployments). On a tight container set
-     `services.nixos-manager.extraEnvironment.NIXMGR_EVAL_JOBS = "1";`, or
-     raise it when memory is to spare.
 
 3. **Configure it.** `ssh root@<address>`, then write `/etc/nixos/flake.nix`:
 
@@ -364,8 +363,8 @@ nixos-manager` has its log. Other options: `dataDir` (that folder, default
 state directory), `listen` (default `0.0.0.0:8080`),
 `remote` (sets `NIXMGR_REMOTE`; leave it out to connect Forgejo in Settings),
 `environmentFile` (extra secrets as `KEY=value`), `extraEnvironment`,
-`binaryCache` (see [Binary cache](#binary-cache)) and `checks.build` (Checks
-that only evaluate, at the top).
+`binaryCache` (see [Binary cache](#binary-cache)), `checks.build` (Checks
+that only evaluate, at the top) and `minFreeGiB` ([What it needs](#what-it-needs)).
 
 The module also keeps the host's Nix store small, as defaults you can
 override in the same configuration: `nix.gc` collects garbage every day and
@@ -374,6 +373,68 @@ identical files once, and when free space falls under 1 GiB (`min-free`)
 during a build or download, Nix collects garbage until 3 GiB are free
 (`max-free`). Every evaluation of a new nixpkgs revision leaves sources and
 derivations behind, which the next collection frees.
+
+### What it needs
+
+In its default mode ([light mode](#light-mode), checks that only evaluate) the
+server keeps the repository, edits and pushes it, and reads what the machines
+report; the machines evaluate and build what they deploy. It evaluates only
+what a view asks for (a machine's page, Health, **Compare**, a commit's diff,
+option search), one Nix evaluation at a time, and nothing by itself: not on a
+commit, a push or the push webhook, and not for Deployments or the
+notifications.
+
+What it should need, estimated rather than measured on a fleet yet
+(`scripts/footprint.sh`, below, measures yours):
+
+| | Default mode | `checks.build = true` |
+|---|---|---|
+| CPU | 1 core; 2 make the views quicker | 4 or more: checks build |
+| Memory | About 2 GB: about 1 GB for the one evaluation that runs, 100 MB for the service | 4 to 8 GB, with `NIXMGR_EVAL_JOBS` at 2 |
+| Disk | About 15 GB: the host's own system, the sources of the nixpkgs revisions in use (about 0.5 GB each), Nix's cache (at most 2 GiB), 3 installer ISOs (about 1 GB each) and 2 GiB kept free | 30 GB or more: the systems of every machine checks build |
+
+It keeps itself within that, with defaults you can change:
+
+- **One evaluation at a time**, in every job queue together
+  (`NIXMGR_EVAL_JOBS`, default 1): a NixOS evaluation, `nix flake check`, a
+  build or an installer ISO. **Lock** and **Update** do not wait. A long check
+  or ISO build makes the fleet views wait for it: with `checks.build = true`
+  on a larger server, set `NIXMGR_EVAL_JOBS` to 2. A newer request for the same
+  view (the working copy, the last commit, the pushed tree, one option's
+  values) replaces an older one that waits.
+- **Nothing written for nothing.** In light mode evaluations write no
+  derivation files to the store (`nix eval --read-only`; checks, which build
+  from them, are not run). Package search downloads the package list that the
+  locked nixpkgs's NixOS release published (`packages.json.br`, about 9 MB; for
+  nixos-25.11's 132,579 packages, read in about 10 s, keeping 21 MiB of memory)
+  instead of evaluating all of nixpkgs; a
+  nixpkgs that no channel released (pinned to another commit by hand) has no
+  package search, and says so. Option search still evaluates the one machine
+  searched (about 1 GB and a minute), again after a lock change or a commit.
+- **No Nix job on a full disk.** Under `minFreeGiB` (2) free on the file system
+  of the Nix store or of the data folder, every Nix job is refused with
+  `server disk low: <N> GiB free on <path>`, and Health and `fleet_insights`
+  show **server-disk-low**. Editing, staging, committing and pushing keep
+  working, so git always has room. The module's `nixos-manager-gc` checks every
+  10 minutes and collects garbage when the store has less than a GiB above
+  that.
+- **Caches trimmed.** `$HOME/.cache/nix` (evaluation, fetcher and tarball
+  caches, which Nix's garbage collector never touches) is trimmed to
+  `NIXMGR_NIX_CACHE_GIB` (2) at start-up and daily, the least recently written
+  first, and the temporary folders (`nixmgr-*`) a stop left behind are removed.
+- **Service limits** (module, `mkDefault`): `MemoryHigh` 1536M and `MemoryMax`
+  2G (an evaluation larger than that is stopped and fails, `OOMPolicy`
+  `continue` keeps the service),
+  `CPUWeight` 20 and idle IO scheduling. Override them with
+  `systemd.services.nixos-manager.serviceConfig`.
+
+Health shows the server's free space and memory under its title, and MCP's
+`status` returns them as `server`. To see where the disk goes, run
+`scripts/footprint.sh` as root on the server (copy it there; it needs bash,
+coreutils, Nix and systemd): it prints `df` of `/`, `/nix` and the data folder,
+the size of the store, of `$HOME/.cache/nix` and of the data folder, and the
+service's memory. Run it before an upgrade and a day after (when the nightly
+collection has run, or after `systemctl start nix-gc`) to compare.
 
 ### Make the container one of the fleet's machines
 
@@ -671,6 +732,12 @@ leaves the validation to the machines, which build their systems anyway;
 - Checks still run when you start them, MCP's `run_check` included, and
   **Try on <machine>** still needs one. A commit with the console's check
   needs no parse.
+- Nothing is evaluated without a view asking for it. Deployments, its
+  dependency views and the notifications use the fleet's last evaluation, if
+  any; Deployments shows no expected system (so no **Changed by hand** or
+  **Switch unfinished**) for a commit full mode has not evaluated; the
+  notifications leave a branch that does not evaluate to the machines' reports.
+  Evaluations write no derivation files to the store.
 
 Light mode applies to everyone: MCP clients and tokens commit and push without
 `run_check` too. Only the web login can switch it; it is kept in
@@ -953,7 +1020,9 @@ own job lane, and compares it with what the machine says it runs:
 
 There is no verdict while comin switches to a new build, or before the commit
 is evaluated; the result of each commit is kept, over a restart too,
-and a failed evaluation is tried again after an hour.
+and a failed evaluation is tried again after an hour. In
+[light mode](#light-mode) nothing is evaluated here, so only commits evaluated
+before (in full mode) get a verdict.
 
 To turn it on (the **Deployments** view walks you through it):
 
@@ -1481,6 +1550,20 @@ commit message may not bring its own `Via` trailer.
 
 ## Upgrading
 
+From a version before the server kept its own footprint small:
+
+- **One evaluation at a time.** `NIXMGR_EVAL_JOBS` now defaults to 1 and
+  counts every Nix evaluation of the server, not only the fleet views'. With
+  `checks.build = true` on a large server, set it to 2 or more.
+- **Package search** reads the package list of the locked nixpkgs's NixOS
+  release: a nixpkgs pinned by hand to a commit no channel released has none.
+  The package and the Docker image bring `brotli` for it.
+- **Light mode evaluates nothing by itself**: Deployments has no expected
+  systems ([Deployments](#deployments)) unless full mode evaluated them.
+- **The NixOS module** limits the service's memory to 2G and runs
+  `nixos-manager-gc` every 10 minutes ([What it needs](#what-it-needs)).
+- **A full disk** refuses Nix jobs under 2 GiB free (`minFreeGiB`).
+
 From a version before the light defaults, which keep the server from
 building:
 
@@ -1539,7 +1622,9 @@ this release:
 | `NIXMGR_NIX`, `NIXMGR_NIXFMT`, `NIXMGR_NIXD` | Tool commands (default `nix`, `nixfmt`, `nixd`) |
 | `TZ` | Time zone of the update schedule (default the system's; UTC in the Docker image) |
 | `NIXMGR_CHECK_BUILD` | `1`: checks build the machines a change touches on the server (`services.nixos-manager.checks.build = true`). Default `0`: checks evaluate and dry-build them without building them, each machine builds itself when comin deploys, and a start drops the GC roots of the systems earlier checks built |
-| `NIXMGR_EVAL_JOBS` | Machines evaluated at once for the fleet views (default 2, or 1 on a single CPU). Each is a whole NixOS evaluation, about 1 GB of memory, and a check can run at the same time. **Evaluate again** after a failure re-evaluates only the machines that failed |
+| `NIXMGR_EVAL_JOBS` | Nix evaluations at once, in every job queue together: NixOS evaluations, `nix flake check`, builds and installer ISOs (default 1). Each machine is a whole NixOS evaluation, about 1 GB of memory. **Evaluate again** after a failure re-evaluates only the machines that failed |
+| `NIXMGR_MIN_FREE_GIB` | No Nix job runs while the file system of the Nix store or of `NIXMGR_DATA` has less free, in GiB (default 2; `services.nixos-manager.minFreeGiB`) |
+| `NIXMGR_NIX_CACHE_GIB` | `$HOME/.cache/nix` is trimmed to this many GiB at start-up and daily (default 2; 0 never trims) |
 
 Sessions last 7 days and survive a restart: `$NIXMGR_DATA/sessions.json` keeps
 a keyed hash of each one, never the session itself. Changing the password ends
