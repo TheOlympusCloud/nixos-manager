@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -42,7 +43,7 @@ func TestInsights(t *testing.T) {
 			{Name: "comin", LastModified: now.Unix() - 3*day},
 		},
 	}
-	got := Insights(m, nil, "", nil, now)
+	got := Insights(m, nil, nil, nil, now)
 	byID := map[string]Insight{}
 	for _, in := range got {
 		byID[in.ID] = in
@@ -87,7 +88,7 @@ func TestInsights(t *testing.T) {
 		t.Errorf("pi's key count is unknown, so the fix must warn about it: %v", in.NoSSHKey)
 	}
 	m.Hosts[1].Checks.SSHUserKeys = ip(2)
-	if in := insightByID(Insights(m, nil, "", nil, now), "ssh-password"); in.NoSSHKey != nil {
+	if in := insightByID(Insights(m, nil, nil, nil, now), "ssh-password"); in.NoSSHKey != nil {
 		t.Errorf("pi has keys now: %v", in.NoSSHKey)
 	}
 	if in := byID["no-auto-gc"]; len(in.Hosts) != 1 || in.Hosts[0] != "pi" || len(in.Fix.Settings) != 3 {
@@ -102,7 +103,7 @@ func TestInsights(t *testing.T) {
 	if _, ok := byID["missing-package:nano"]; ok {
 		t.Error("NixOS default packages are not a consistency issue")
 	}
-	if len(Insights(&Model{}, nil, "", nil, now)) != 0 {
+	if len(Insights(&Model{}, nil, nil, nil, now)) != 0 {
 		t.Error("an empty fleet has nothing to report")
 	}
 }
@@ -127,7 +128,7 @@ func TestReleaseInsights(t *testing.T) {
 	}
 	byID := func(m *Model, at time.Time) map[string]Insight {
 		out := map[string]Insight{}
-		for _, in := range Insights(m, nil, "", nil, at) {
+		for _, in := range Insights(m, nil, nil, nil, at) {
 			out[in.ID] = in
 		}
 		return out
@@ -197,7 +198,7 @@ func TestDeployInsights(t *testing.T) {
 		{Host: "half", State: "current", Reports: rep, Heartbeats: true, Commit: strings.Repeat("c", 40), Drift: "unfinished"},
 	}
 	m.Hosts = append(m.Hosts, Host{Name: "hand"}, Host{Name: "half"})
-	got := Insights(m, deploys, "", nil, now)
+	got := Insights(m, deploys, nil, nil, now)
 	f := insightByID(got, "deploy-failed:pi")
 	if f.Severity != "error" || f.Link != "#/deployments" || f.Title != "pi failed to build bbbbbbb" ||
 		!strings.Contains(f.Detail, "attribute 'foo' missing") || !strings.Contains(f.Detail, "still runs aaaaaaa") {
@@ -232,7 +233,7 @@ func TestDeployInsights(t *testing.T) {
 	}
 	// Nobody reports yet: machines that never reported are not news.
 	quiet := []MachineDeployment{{Host: "new", State: "never", Reports: []DeployReport{}}}
-	if s := insightByID(Insights(m, quiet, "", nil, now), "deploy-never"); s.ID != "" {
+	if s := insightByID(Insights(m, quiet, nil, nil, now), "deploy-never"); s.ID != "" {
 		t.Errorf("deploy-never without reporting: %+v", s)
 	}
 }
@@ -253,7 +254,7 @@ func TestCominInsights(t *testing.T) {
 		{Name: "broken", Error: "boom"},
 	}}
 	got := map[string]Insight{}
-	for _, in := range Insights(m, nil, "git@forgejo.home.lan:pablo/nixos-config.git", nil, now) {
+	for _, in := range Insights(m, nil, []string{"git@forgejo.home.lan:pablo/nixos-config.git"}, nil, now) {
 		got[in.ID] = in
 	}
 	if in := got["no-comin"]; strings.Join(in.Hosts, ",") != "off" || in.Severity != "warning" {
@@ -262,7 +263,7 @@ func TestCominInsights(t *testing.T) {
 	if in := got["comin-other-repo"]; strings.Join(in.Hosts, ",") != "other" || !strings.Contains(in.Detail, "github.com/someone/dotfiles") {
 		t.Errorf("comin-other-repo: %+v", in)
 	}
-	for _, in := range Insights(m, nil, "", nil, now) {
+	for _, in := range Insights(m, nil, nil, nil, now) {
 		if in.ID == "comin-other-repo" {
 			t.Error("without a remote there is nothing to compare with")
 		}
@@ -274,7 +275,7 @@ func TestUncheckedCommitInsight(t *testing.T) {
 	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
 	sha := strings.Repeat("ab", 20)
 	at := func(state, job string) Insight {
-		return insightByID(Insights(&Model{}, nil, "", &CommitCheck{Branch: "main", Commit: sha, Subject: "pi: add htop", State: state, Job: job}, now), "unchecked-commit")
+		return insightByID(Insights(&Model{}, nil, nil, &CommitCheck{Branch: "main", Commit: sha, Subject: "pi: add htop", State: state, Job: job}, now), "unchecked-commit")
 	}
 	in := at("unchecked", "")
 	if in.Severity != "warning" || in.Title != "abababa on main has not passed a check" ||
@@ -293,7 +294,7 @@ func TestUncheckedCommitInsight(t *testing.T) {
 	if in := at("passed", ""); in.ID != "" {
 		t.Fatalf("passed: %+v", in)
 	}
-	if in := insightByID(Insights(&Model{}, nil, "", nil, now), "unchecked-commit"); in.ID != "" {
+	if in := insightByID(Insights(&Model{}, nil, nil, nil, now), "unchecked-commit"); in.ID != "" {
 		t.Fatalf("no tip: %+v", in)
 	}
 }
@@ -305,12 +306,54 @@ func TestInsightsManagedVersions(t *testing.T) {
 		{Name: "b", ManagedFile: managed("b"), ManagedVersion: 7, Ports: Ports{Firewall: true}},
 	}}
 	old := ""
-	for _, in := range Insights(m, nil, "", nil, time.Now()) {
+	for _, in := range Insights(m, nil, nil, nil, time.Now()) {
 		if in.ID == "managed-old" {
 			old = strings.Join(in.Hosts, ",")
 		}
 	}
 	if old != "a" {
 		t.Errorf("managed-old for %q, want a", old)
+	}
+}
+
+// The console and comin may reach one Forgejo repository through different
+// addresses (an IP over SSH here, its name over HTTPS there). The same owner
+// and repository is the same repository once the machines on that address
+// deploy commits this working copy has, and none it lacks; or once the address
+// is set in Settings → Forgejo.
+func TestCominOtherAddressOfTheSameRepository(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	write(t, r, "flake.nix", "1\n")
+	c1 := commitAll(t, r, "first")
+	d := must[*Deployments](t)(OpenDeployments(t.TempDir(), r))
+	now := time.Now()
+	console, byName := "ssh://10.0.0.5/Pablo/nixos-config.git", "https://git.example/Pablo/nixos-config.git"
+	host := func(name string, remotes ...string) Host {
+		return Host{Name: name, ManagedFile: managed(name), Ports: Ports{Firewall: true},
+			Checks: Checks{AutoGC: true, AutoOptimise: true, Comin: true, CominRemotes: remotes}}
+	}
+	m := &Model{Hosts: []Host{host("ares", byName), host("hades", byName), host("pi", "https://git.example/Pablo/other-config.git")}}
+	other := func(remotes ...string) Insight {
+		t.Helper()
+		ov := must[DeployOverview](t)(d.Overview(ctx, m, now))
+		return insightByID(Insights(m, ov.Machines, remotes, nil, now), "comin-other-repo")
+	}
+
+	in := other(console)
+	if strings.Join(in.Hosts, ",") != "ares,hades,pi" || !strings.Contains(in.Detail, "Settings → Forgejo") {
+		t.Errorf("nothing reported yet proves it: %+v", in)
+	}
+	if in := other(console, byName); strings.Join(in.Hosts, ",") != "pi" {
+		t.Errorf("the address is set in Settings: %+v", in)
+	}
+	ok(t, d.Record(ReportIn{Host: "ares", Commit: c1, Ref: "origin/main", Status: "done"}, now))
+	ok(t, d.Record(ReportIn{Host: "pi", Commit: c1, Ref: "origin/main", Status: "done"}, now))
+	if in := other(console); strings.Join(in.Hosts, ",") != "pi" || !strings.Contains(in.Detail, "other-config") {
+		t.Errorf("ares deploys the console's commits; pi pulls another path: %+v", in)
+	}
+	ok(t, d.Record(ReportIn{Host: "hades", Commit: sha('e'), Ref: "origin/main", Status: "done"}, now))
+	if in := other(console); strings.Join(in.Hosts, ",") != "ares,hades,pi" {
+		t.Errorf("hades deploys a commit the console does not have: %+v", in)
 	}
 }

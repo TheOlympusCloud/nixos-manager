@@ -15,12 +15,15 @@
   let url = $state('')
   let urlError = $state('')
   let check = $state<Check | null>(null)
-  let busy = $state<'' | 'remote' | 'test' | 'key' | 'adopt' | 'web' | 'status'>('')
+  let busy = $state<'' | 'remote' | 'test' | 'key' | 'adopt' | 'web' | 'other' | 'status'>('')
   let copied = $state('')
   let showSecret = $state(false)
   let editWeb = $state(false)
   let webBase = $state('')
   let webError = $state('')
+  let editOther = $state(false)
+  let otherText = $state('')
+  let otherError = $state('')
   let token = $state('')
   let tokenError = $state('')
 
@@ -125,6 +128,20 @@
       editWeb = false
     } catch (err) {
       webError = err instanceof Error ? err.message : String(err)
+    } finally {
+      busy = ''
+    }
+  }
+
+  async function saveOther(e: SubmitEvent) {
+    e.preventDefault()
+    busy = 'other'
+    otherError = ''
+    try {
+      st = await forgejoApi.setOther(otherText.split('\n'))
+      editOther = false
+    } catch (err) {
+      otherError = err instanceof Error ? err.message : String(err)
     } finally {
       busy = ''
     }
@@ -319,6 +336,29 @@
       </li>
 
       <li class="step">
+        <h3>Other addresses of this repository <span class="opt">optional</span></h3>
+        {#if editOther}
+          <form class="stack" onsubmit={saveOther}>
+            <textarea class="mono" rows="3" bind:value={otherText} placeholder="https://forgejo.lan/owner/repo.git" aria-label="Other addresses of this repository, one per line" aria-invalid={!!otherError} spellcheck="false"></textarea>
+            <p class="row">
+              <button type="submit" disabled={!!busy}>Save</button>
+              <button type="button" class="ghost" onclick={() => ((editOther = false), (otherError = ''))}>Cancel</button>
+            </p>
+          </form>
+          {#if otherError}<p class="error-text" role="alert">{otherError}</p>{/if}
+        {:else}
+          <p class="row">
+            {#if st.other_addresses?.length}<span class="mono">{st.other_addresses.join(', ')}</span>{:else}<span class="muted">None</span>{/if}
+            <button class="link" onclick={() => ((otherText = (st?.other_addresses ?? []).join('\n')), (editOther = true))}>Change</button>
+          </p>
+        {/if}
+        <p class="hint">
+          The same repository as the remote above, as the machines' comin may pull it: by name instead of an IP, over HTTPS instead of SSH. One per line. Health then knows those machines deploy what is pushed here; without it, it learns that once they
+          deploy a commit pushed from here.
+        </p>
+      </li>
+
+      <li class="step">
         <h3>Commit statuses <span class="opt">optional</span></h3>
         <p class="muted">The check of each pushed commit shows next to it in Forgejo, on branches and pull requests, with a link to its log here. It needs the push webhook.</p>
         {#if !st.status_api}
@@ -437,6 +477,10 @@
   }
   .hint {
     color: var(--fg-muted);
+  }
+  .stack {
+    display: grid;
+    gap: var(--lh) 0;
   }
   .note {
     display: flex;

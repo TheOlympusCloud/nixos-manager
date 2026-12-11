@@ -145,6 +145,22 @@ func TestWebURL(t *testing.T) {
 	if got := r.Remote(ctx); got != "ssh://git@forgejo.lan:2222/pablo/fleet.git" {
 		t.Fatalf("a refused remote changed origin: %q", got)
 	}
+
+	// Other addresses of the same repository, for comin remotes that use them.
+	ok(t, r.SetOtherAddresses(ctx, []string{" https://forgejo.home.lan/pablo/fleet.git ", "", "git@10.0.0.5:pablo/fleet.git"}))
+	if got := r.Addresses(ctx); strings.Join(got, " ") != "ssh://git@forgejo.lan:2222/pablo/fleet.git https://forgejo.home.lan/pablo/fleet.git git@10.0.0.5:pablo/fleet.git" {
+		t.Fatalf("addresses %q", got)
+	}
+	isErr(t, r.SetOtherAddresses(ctx, []string{"https://forgejo.home.lan/pablo/fleet.git", "https://u:secret@forgejo.lan/p/f.git"}), ErrInvalid)
+	isErr(t, r.SetOtherAddresses(ctx, []string{"/srv/git/fleet.git"}), ErrInvalid)
+	if got := r.OtherAddresses(ctx); len(got) != 2 {
+		t.Fatalf("a refused list changed them: %q", got)
+	}
+	ok(t, r.SetOtherAddresses(ctx, nil))
+	ok(t, r.SetOtherAddresses(ctx, nil)) // removing them twice is fine
+	if got := r.Addresses(ctx); len(got) != 1 {
+		t.Fatalf("after removing them %q", got)
+	}
 }
 
 // fakeSSH puts an ssh on PATH that records its arguments, one per line, and fails.

@@ -39,11 +39,12 @@ type Setting struct {
 
 var severityRank = map[string]int{"error": 0, "warning": 1, "info": 2}
 
-// Insights checks the evaluated fleet and what its machines deployed; origin is
-// the remote this console pushes to ("" for none), tip the last commit of the
-// branch comin deploys (nil when unknown), and now dates the flake inputs and
-// the deployments.
-func Insights(m *Model, deploys []MachineDeployment, origin string, tip *CommitCheck, now time.Time) []Insight {
+// Insights checks the evaluated fleet and what its machines deployed; remotes
+// are the remote this console pushes to, then the other addresses of its
+// repository set in Settings → Forgejo (nil for none), tip the last commit of
+// the branch comin deploys (nil when unknown), and now dates the flake inputs
+// and the deployments.
+func Insights(m *Model, deploys []MachineDeployment, remotes []string, tip *CommitCheck, now time.Time) []Insight {
 	out := []Insight{}
 	add := func(in Insight) { // only when some machine is affected
 		if len(in.Hosts) > 0 {
@@ -150,7 +151,7 @@ func Insights(m *Model, deploys []MachineDeployment, origin string, tip *CommitC
 	out = append(out, inputEOL(m.Inputs, healthy, now)...)
 	out = append(out, deployInsights(m, deploys, now)...)
 	out = append(out, reportInsights(healthy)...)
-	out = append(out, cominInsights(healthy, origin)...)
+	out = append(out, cominInsights(healthy, deploys, remotes)...)
 	out = append(out, tipInsights(tip)...)
 	slices.SortStableFunc(out, func(a, b Insight) int {
 		if d := severityRank[a.Severity] - severityRank[b.Severity]; d != 0 {
@@ -279,25 +280,74 @@ func inputEOL(inputs []Input, healthy []Host, now time.Time) []Insight {
 	return out
 }
 
-// cominInsights: a push only deploys machines whose comin pulls the repository this console pushes to.
-func cominInsights(healthy []Host, origin string) []Insight {
+// cominInsights: a push only deploys machines whose comin pulls the repository
+// this console pushes to: remotes[0], or another address of it (remotes[1:],
+// Settings → Forgejo). A comin remote that names the same owner and repository
+// on another address (an IP here, a name there) is that repository once the
+// machines pulling it deploy commits this working copy has, and none it lacks.
+func cominInsights(healthy []Host, deploys []MachineDeployment, remotes []string) []Insight {
 	off, other := []string{}, []string{}
 	var elsewhere string
-	o, err := ParseRemote(origin)
-	known := err == nil && o.Kind != "local"
+	var ours []RemoteURL
+	for i, r := range remotes {
+		u, err := ParseRemote(r)
+		if err != nil || u.Kind == "local" {
+			if i == 0 {
+				break // no remote to compare with
+			}
+			continue
+		}
+		ours = append(ours, u)
+	}
+	same := func(r string) bool {
+		return slices.ContainsFunc(ours, func(o RemoteURL) bool { return sameRepo(r, o) })
+	}
+	alias := func(r string) (string, bool) { // the address's key, when it names our owner/repo elsewhere
+		u, err := ParseRemote(r)
+		if err != nil || len(ours) == 0 || ownerRepo(u.Path) != ownerRepo(ours[0].Path) {
+			return "", false
+		}
+		return strings.ToLower(u.Host + "/" + u.Path), true
+	}
+	type proof struct{ has, lacks int }
+	proofs := map[string]*proof{}
+	for _, h := range healthy {
+		i := slices.IndexFunc(deploys, func(d MachineDeployment) bool { return d.Host == h.Name })
+		if !h.Checks.Comin || i < 0 || deploys[i].Commit == "" {
+			continue
+		}
+		for _, r := range h.Checks.CominRemotes {
+			if k, ok := alias(r); ok && !same(r) {
+				if proofs[k] == nil {
+					proofs[k] = &proof{}
+				}
+				if deploys[i].inRepo {
+					proofs[k].has++
+				} else {
+					proofs[k].lacks++
+				}
+			}
+		}
+	}
+	unproven := false // some machine pulls our owner/repo from an address nothing proves
 	for _, h := range healthy {
 		if !h.Checks.Comin {
 			off = append(off, h.Name)
 			continue
 		}
-		if !known || len(h.Checks.CominRemotes) == 0 {
+		if len(ours) == 0 || len(h.Checks.CominRemotes) == 0 {
 			continue
 		}
-		if !slices.ContainsFunc(h.Checks.CominRemotes, func(r string) bool { return sameRepo(r, o) }) {
+		if !slices.ContainsFunc(h.Checks.CominRemotes, func(r string) bool {
+			k, ok := alias(r)
+			return same(r) || ok && proofs[k] != nil && proofs[k].has > 0 && proofs[k].lacks == 0
+		}) {
 			other = append(other, h.Name)
 			if elsewhere == "" {
 				elsewhere = h.Checks.CominRemotes[0]
 			}
+			_, ok := alias(h.Checks.CominRemotes[0])
+			unproven = unproven || ok
 		}
 	}
 	var out []Insight
@@ -307,11 +357,22 @@ func cominInsights(healthy []Host, origin string) []Insight {
 			Detail: "comin is off on them, so they change only when someone runs nixos-rebuild there. Turn on services.comin with the Forgejo repository as its remote (the starter fleet does it in modules/common.nix)."})
 	}
 	if len(other) > 0 {
+		detail := fmt.Sprintf("These machines deploy from %s, not from the repository this console pushes to, so changes made here never reach them. Point services.comin.remotes at the Forgejo repository.", elsewhere)
+		if unproven {
+			detail = fmt.Sprintf("These machines deploy from %s: the same owner and repository as %s, the remote this console pushes to, at another address, but nothing shows it is the same repository yet (they deployed no commit this console has, or one it lacks). If it is, add the address in Settings → Forgejo, under other addresses of this repository. If not, changes made here never reach them: point services.comin.remotes at the Forgejo repository.", elsewhere, remotes[0])
+		}
 		out = append(out, Insight{ID: "comin-other-repo", Severity: "warning", Hosts: other,
 			Title:  "comin pulls another repository",
-			Detail: fmt.Sprintf("These machines deploy from %s, not from the repository this console pushes to, so changes made here never reach them. Point services.comin.remotes at the Forgejo repository.", elsewhere)})
+			Detail: detail})
 	}
 	return out
+}
+
+// ownerRepo is owner/repo, the last two parts of a repository's path, also
+// behind a web server's sub-path (https://host/git/owner/repo).
+func ownerRepo(p string) string {
+	parts := strings.Split(p, "/")
+	return strings.ToLower(strings.Join(parts[max(len(parts)-2, 0):], "/"))
 }
 
 // tipInsights flag the last commit of the branch comin deploys until it

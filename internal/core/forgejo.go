@@ -232,17 +232,19 @@ func (f *Forgejo) HostKey(host, port string) string {
 
 // ForgejoState is everything Settings → Forgejo shows. Only the public key is in it.
 type ForgejoState struct {
-	Remote       string     `json:"remote"`     // origin, any password hidden
-	EnvRemote    bool       `json:"env_remote"` // NIXMGR_REMOTE sets origin again at every start
-	Kind         string     `json:"kind"`       // ssh, https, http, local, or "" when unset or unusual
-	Web          string     `json:"web"`        // the repository's page
-	WebBase      string     `json:"web_base"`   // the override of the web address, if any
-	SSH          string     `json:"ssh"`        // see SSHMode
-	Key          *DeployKey `json:"key"`
-	HostKey      string     `json:"host_key"`
-	KnownHosts   string     `json:"known_hosts"` // the app's known_hosts file, to remove a changed host key
-	HookSecret   string     `json:"hook_secret"`
-	LastDelivery *Delivery  `json:"last_delivery"`
+	Remote    string `json:"remote"`     // origin, any password hidden
+	EnvRemote bool   `json:"env_remote"` // NIXMGR_REMOTE sets origin again at every start
+	Kind      string `json:"kind"`       // ssh, https, http, local, or "" when unset or unusual
+	Web       string `json:"web"`        // the repository's page
+	WebBase   string `json:"web_base"`   // the override of the web address, if any
+	// OtherAddresses are other URLs of the same repository, which machines' comin may pull from.
+	OtherAddresses []string   `json:"other_addresses"`
+	SSH            string     `json:"ssh"` // see SSHMode
+	Key            *DeployKey `json:"key"`
+	HostKey        string     `json:"host_key"`
+	KnownHosts     string     `json:"known_hosts"` // the app's known_hosts file, to remove a changed host key
+	HookSecret     string     `json:"hook_secret"`
+	LastDelivery   *Delivery  `json:"last_delivery"`
 	// Commit statuses: whether a token is set (it is never shown), the console's
 	// address their links open, where they are sent, and the last one sent.
 	StatusToken   bool            `json:"status_token"`
@@ -257,7 +259,7 @@ type ForgejoState struct {
 func (f *Forgejo) State(ctx context.Context) (ForgejoState, error) {
 	remote := f.Repo.originURL(ctx)
 	u, _ := ParseRemote(remote)
-	st := ForgejoState{Remote: redact(remote), EnvRemote: f.EnvRemote != "", Kind: u.Kind, Web: f.Repo.WebURL(ctx), WebBase: f.Repo.WebBase(ctx), SSH: f.SSHMode()}
+	st := ForgejoState{Remote: redact(remote), EnvRemote: f.EnvRemote != "", Kind: u.Kind, Web: f.Repo.WebURL(ctx), WebBase: f.Repo.WebBase(ctx), OtherAddresses: f.Repo.OtherAddresses(ctx), SSH: f.SSHMode()}
 	var err error
 	if st.Key, err = f.Key(st.SSH == "none" && (remote == "" || u.Kind == "ssh")); err != nil {
 		return st, err
@@ -430,6 +432,44 @@ func (r *Repo) SetWebBase(ctx context.Context, base string) error {
 	}
 	_, err := r.git(ctx, "config", "nixmgr.weburl", base)
 	return err
+}
+
+// Addresses is origin's URL, then the other addresses of its repository.
+func (r *Repo) Addresses(ctx context.Context) []string {
+	return append([]string{r.Remote(ctx)}, r.OtherAddresses(ctx)...)
+}
+
+// OtherAddresses are other URLs of the repository origin names, set in
+// Settings → Forgejo, for machines whose comin pulls it through one of them.
+func (r *Repo) OtherAddresses(ctx context.Context) []string {
+	out, _ := r.git(ctx, "config", "--get-all", "nixmgr.otheraddress")
+	return strings.Fields(out)
+}
+
+// SetOtherAddresses replaces the other addresses, in the repository's git
+// config; blank entries are skipped, and none removes them.
+func (r *Repo) SetOtherAddresses(ctx context.Context, urls []string) error {
+	var keep []string
+	for _, u := range urls {
+		if u = strings.TrimSpace(u); u == "" {
+			continue
+		}
+		if p, err := ParseRemote(u); err != nil {
+			return err
+		} else if p.Kind == "local" {
+			return errorf(ErrInvalid, "%s is a path on this server: give the address the machines' comin pulls from", u)
+		}
+		keep = append(keep, u)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.git(ctx, "config", "--unset-all", "nixmgr.otheraddress") // exit 5 when none was set
+	for _, u := range keep {
+		if _, err := r.git(ctx, "config", "--add", "nixmgr.otheraddress", u); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SetRemote makes url origin, in the repository's own git config. NIXMGR_REMOTE,

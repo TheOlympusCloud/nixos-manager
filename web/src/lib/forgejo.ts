@@ -11,6 +11,8 @@ export type ForgejoState = {
   kind: '' | 'ssh' | 'https' | 'http' | 'local'
   web: string
   web_base: string
+  /** Other URLs of the same repository, which machines' comin may pull from. */
+  other_addresses: string[]
   ssh: 'env' | 'app' | 'home' | 'none'
   key: DeployKey | null
   host_key: string
@@ -33,6 +35,8 @@ export const forgejoApi = {
   state: () => request<ForgejoState>('GET', '/api/forgejo'),
   setRemote: (url: string) => post<ForgejoState>('/api/forgejo/remote', { url }),
   setWeb: (url: string) => post<ForgejoState>('/api/forgejo/web', { url }),
+  /** Blank lines are skipped; none removes them. */
+  setOther: (urls: string[]) => post<ForgejoState>('/api/forgejo/other', { urls }),
   createKey: () => post<ForgejoState>('/api/forgejo/key'),
   test: () => post<Check>('/api/forgejo/test'),
   adopt: () => post<{ output: string }>('/api/forgejo/adopt').then((r) => r.output),
