@@ -984,7 +984,7 @@ func (js *Jobs) ModulesOn(ctx context.Context, wait bool) (map[string][]string, 
 		if !wait {
 			return nil, nil
 		}
-		if err := await(ctx, j); err != nil {
+		if err := Await(ctx, j); err != nil {
 			return nil, err
 		}
 	}

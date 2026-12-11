@@ -277,7 +277,7 @@ func (js *Jobs) waitModel(ctx context.Context, tree string) (*Model, error) {
 		if m != nil || err != nil {
 			return m, err
 		}
-		if err := await(ctx, j); err != nil {
+		if err := Await(ctx, j); err != nil {
 			return nil, err
 		}
 	}

@@ -240,8 +240,8 @@ func stopped(ctx context.Context, what string) error {
 	return fmt.Errorf("stopped: the %s ran out of time", what)
 }
 
-// await waits for a job a request needs, until ctx ends; a cancelled job is an error.
-func await(ctx context.Context, j *Job) error {
+// Await waits for a job a request needs, until ctx ends; a cancelled job is an error.
+func Await(ctx context.Context, j *Job) error {
 	select {
 	case <-j.Done():
 		if j.Info(false).State == "cancelled" {
@@ -253,12 +253,20 @@ func await(ctx context.Context, j *Job) error {
 	}
 }
 
+// Lookup is Get with the error to show when there is no such job.
+func (js *Jobs) Lookup(id string) (*Job, error) {
+	if j, ok := js.Get(id); ok {
+		return j, nil
+	}
+	return nil, errorf(ErrNotFound, "no job %s: the server keeps the last %d jobs, and none from before a restart", id, keepJobs)
+}
+
 // Cancel stops a queued or running job: a queued one ends at once, a running
 // one when its Nix processes, killed with their process group, have exited.
 func (js *Jobs) Cancel(id string) (*Job, error) {
-	j, ok := js.Get(id)
-	if !ok {
-		return nil, errorf(ErrNotFound, "no job %s: the server keeps the last %d jobs, and none from before a restart", id, keepJobs)
+	j, err := js.Lookup(id)
+	if err != nil {
+		return nil, err
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -464,20 +472,18 @@ func (js *Jobs) pass(p CheckPass) []CheckPass {
 
 func (js *Jobs) worker(lane <-chan *Job) {
 	for job := range lane {
-		ctx, stop := context.WithCancelCause(context.Background())
 		job.mu.Lock()
 		switch {
 		case job.state != "queued": // cancelled while it waited
 			job.mu.Unlock()
-			stop(nil)
 			continue
 		case job.skip.Load():
 			job.out = append(job.out, "Skipped: the files changed again before this evaluation started.\n"...)
 			job.end("failed")
 			job.mu.Unlock()
-			stop(nil)
 			continue
 		}
+		ctx, stop := context.WithCancelCause(context.Background())
 		job.state, job.started, job.stop = "running", time.Now(), stop
 		job.mu.Unlock()
 		err := js.run(ctx, job)

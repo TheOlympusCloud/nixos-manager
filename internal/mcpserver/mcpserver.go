@@ -27,7 +27,7 @@ const DefaultWait = 45 * time.Second
 
 const instructions = `This server edits a git-backed Nix flake repository (NixOS, home-manager and other flake outputs).
 Typical flow: list_files / read_file, write_file with the base_hash from read_file, stage, run_check, commit, push.
-Tools that wait for a job (run_check, flake_lock, flake_update, and those that need the fleet's evaluation, a search index or option values) wait at most wait seconds (the server's limit by default). A job still queued or running then comes back as {id, kind, state}: poll get_job with that id (it waits too) until state is passed, failed or cancelled. A tool whose answer has next is then called again with the same arguments, and answers at once. A repeated request joins the job already queued or running for it. cancel_job stops a job.
+Tools that wait for a job (run_check, flake_lock, flake_update, and those that need the fleet's evaluation, a search index or option values) wait at most wait seconds (the server's limit by default). A job still queued or running then comes back as {id, kind, state}: poll get_job with that id (it waits too) until state is passed, failed or cancelled. A tool whose answer has next is then called again with the same arguments: it answers at once with the result or the failure, and after a cancel it starts the job again. A repeated request joins the job already queued or running for it. cancel_job stops a job.
 Commits and pushes are only accepted after run_check passed for exactly that content; it evaluates and dry-builds every machine the change touches (summary.evaluatedOnly) and each machine builds itself when comin deploys, or, when the server sets checks.build = true, builds them here (summary.built). In light mode (a setting in the web UI) neither needs run_check: a commit only needs its changed Nix files to parse, and each machine evaluates and builds what is pushed before it switches, keeps its running system when that fails, and reports the result: watch it with deployments. Never write a secret in a file: set_secret stores it encrypted for the machines (sops-nix).`
 
 type secretIn struct {
@@ -167,7 +167,7 @@ func waitJob(ctx context.Context, j *core.Job, until time.Time) jobOut {
 }
 
 // waits ends the description of a tool that answers from a job's result.
-const waits = " Waits at most wait seconds for the job that computes it; past that it answers {id, kind, state, next} instead: call get_job with that id until the job has ended, then this tool again with the same arguments."
+const waits = " Waits at most wait seconds for the job that computes it; past that it answers {id, kind, state, next} instead: call get_job with that id until the job has ended (passed, failed or cancelled), then this tool again with the same arguments."
 
 // jobWaits ends the description of a tool that starts a job.
 const jobWaits = " Waits at most wait seconds for the result; a job still queued or running then comes back with its state: call get_job with its id. Asked again while the same job is queued or running, it answers with that job."
@@ -212,30 +212,25 @@ type pending struct {
 func later(j *core.Job, tool string) pending {
 	info := j.Info(false)
 	return pending{ID: info.ID, Kind: info.Kind, State: info.State,
-		Next: fmt.Sprintf("call get_job with id %s until its state is passed or failed, then call %s again with the same arguments: it answers at once", info.ID, tool)}
+		Next: fmt.Sprintf("call get_job with id %s until the job has ended (passed, failed or cancelled), then call %s again with the same arguments: it answers at once with the result or the failure, and after a cancel it starts the job again", info.ID, tool)}
 }
 
 // ready waits for the jobs that compute a model, an index or option values,
-// asking f again after each, until the time is up: then it returns the job
-// still to wait for instead.
-func ready[T any](ctx context.Context, until time.Time, f func() (T, *core.Job, error)) (T, *core.Job, error) {
+// asking f again after each, until the time is up. Then tool's answer is the
+// pending job instead: p, or the error, is what tool returns when not nil.
+func ready[T any](ctx context.Context, until time.Time, tool string, f func() (T, *core.Job, error)) (v T, p any, err error) {
+	wctx, cancel := context.WithDeadline(ctx, until)
+	defer cancel()
 	for {
 		v, j, err := f()
 		if err != nil || j == nil {
 			return v, nil, err
 		}
-		t := time.NewTimer(time.Until(until))
-		select {
-		case <-j.Done():
-			t.Stop()
-			if j.Info(false).State == "cancelled" {
-				return v, nil, &core.Error{Kind: core.ErrConflict, Msg: "job " + j.ID + " was cancelled"}
+		if err := core.Await(wctx, j); err != nil {
+			if wctx.Err() != nil && ctx.Err() == nil { // waited as long as it may
+				return v, later(j, tool), nil
 			}
-		case <-t.C:
-			return v, j, nil
-		case <-ctx.Done():
-			t.Stop()
-			return v, nil, ctx.Err()
+			return v, nil, err
 		}
 	}
 }
@@ -396,17 +391,14 @@ func New(svc *core.Service, version string, scope auth.Scope, maxWait time.Durat
 		return map[string]string{"output": out}, err
 	})
 
-	working := func(ctx context.Context, until time.Time) (*core.Model, *core.Job, error) {
-		return ready(ctx, until, func() (*core.Model, *core.Job, error) { return svc.Jobs.Model(ctx, "working") })
+	working := func(ctx context.Context, until time.Time, tool string) (*core.Model, any, error) {
+		return ready(ctx, until, tool, func() (*core.Model, *core.Job, error) { return svc.Jobs.Model(ctx, "working") })
 	}
 	// evaluated waits for the working copy's evaluation that tool needs: an
 	// answer other than nil, nil is the tool's while the evaluation runs.
 	evaluated := func(ctx context.Context, wait *int, tool string) (any, error) {
-		if _, j, err := working(ctx, s.until(wait)); err != nil || j == nil {
-			return nil, err
-		} else {
-			return later(j, tool), nil
-		}
+		_, p, err := working(ctx, s.until(wait), tool)
+		return p, err
 	}
 	type hostSummary struct {
 		Name        string   `json:"name"`
@@ -419,12 +411,9 @@ func New(svc *core.Service, version string, scope auth.Scope, maxWait time.Durat
 		Error       string   `json:"error,omitempty"`
 	}
 	tool(s, "fleet_overview", "Summarise every machine of the flake as Nix evaluates the working copy: system, NixOS release, package count, enabled services/programs, users, evaluation errors, and the flake inputs."+waits, func(ctx context.Context, in waitIn) (any, error) {
-		m, j, err := working(ctx, s.until(in.Wait))
-		if err != nil {
-			return nil, err
-		}
-		if j != nil {
-			return later(j, "fleet_overview"), nil
+		m, p, err := working(ctx, s.until(in.Wait), "fleet_overview")
+		if p != nil || err != nil {
+			return p, err
 		}
 		hosts := []hostSummary{}
 		for _, h := range m.Hosts {
@@ -444,12 +433,9 @@ func New(svc *core.Service, version string, scope auth.Scope, maxWait time.Durat
 		return out, nil
 	})
 	tool(s, "fleet_insights", "Health and consistency findings for the fleet (evaluation errors, firewall, SSH hardening, garbage collection, outdated flake inputs, packages missing on one machine, failed, lagging or silent deployments, and the deployed branch's last commit when it has not passed a check: fix.check is that commit, for run_check), each with a suggested fix. noSshKey lists machines where no user has an SSH key: do not apply an SSH fix there before adding one, or nobody can log in."+waits, func(ctx context.Context, in waitIn) (any, error) {
-		m, j, err := working(ctx, s.until(in.Wait))
-		if err != nil {
-			return nil, err
-		}
-		if j != nil {
-			return later(j, "fleet_insights"), nil
+		m, p, err := working(ctx, s.until(in.Wait), "fleet_insights")
+		if p != nil || err != nil {
+			return p, err
 		}
 		ov, _ := svc.Deploys.Overview(ctx, m, time.Now()) // deployment findings are extra
 		return map[string][]core.Insight{"insights": core.Insights(m, ov.Machines, svc.Remote(ctx), svc.TipCheck(ctx, ov.Branch), time.Now())}, nil
@@ -517,12 +503,9 @@ func New(svc *core.Service, version string, scope auth.Scope, maxWait time.Durat
 		Hosts []string `json:"hosts,omitempty"`
 		waitIn
 	}) (any, error) {
-		res, j, err := ready(ctx, s.until(in.Wait), func() ([]core.OptionValues, *core.Job, error) { return svc.Jobs.OptionValues(ctx, in.Names, in.Hosts) })
-		if err != nil {
-			return nil, err
-		}
-		if j != nil {
-			return later(j, "compare_option"), nil
+		res, p, err := ready(ctx, s.until(in.Wait), "compare_option", func() ([]core.OptionValues, *core.Job, error) { return svc.Jobs.OptionValues(ctx, in.Names, in.Hosts) })
+		if p != nil || err != nil {
+			return p, err
 		}
 		return map[string][]core.OptionValues{"values": res}, nil
 	})
@@ -534,12 +517,9 @@ func New(svc *core.Service, version string, scope auth.Scope, maxWait time.Durat
 		Package string `json:"package,omitempty" jsonschema:"list only the packages whose name contains this"`
 		waitIn
 	}) (any, error) {
-		m, j, err := working(ctx, s.until(in.Wait))
-		if err != nil {
-			return nil, err
-		}
-		if j != nil {
-			return later(j, "host_details"), nil
+		m, p, err := working(ctx, s.until(in.Wait), "host_details")
+		if p != nil || err != nil {
+			return p, err
 		}
 		for _, h := range m.Hosts {
 			if h.Name == in.Host {
@@ -555,19 +535,13 @@ func New(svc *core.Service, version string, scope auth.Scope, maxWait time.Durat
 		waitIn
 	}) (any, error) {
 		until := s.until(in.Wait)
-		head, j, err := ready(ctx, until, func() (*core.Model, *core.Job, error) { return svc.Jobs.Model(ctx, "head") })
-		if err != nil {
-			return nil, err
+		head, p, err := ready(ctx, until, "model_diff", func() (*core.Model, *core.Job, error) { return svc.Jobs.Model(ctx, "head") })
+		if p != nil || err != nil {
+			return p, err
 		}
-		if j != nil {
-			return later(j, "model_diff"), nil
-		}
-		work, j, err := working(ctx, until)
-		if err != nil {
-			return nil, err
-		}
-		if j != nil {
-			return later(j, "model_diff"), nil
+		work, p, err := working(ctx, until, "model_diff")
+		if p != nil || err != nil {
+			return p, err
 		}
 		hosts := core.DiffModels(head, work)
 		if in.Host != "" {
@@ -581,14 +555,11 @@ func New(svc *core.Service, version string, scope auth.Scope, maxWait time.Durat
 		Limit int    `json:"limit,omitempty"`
 		waitIn
 	}) (any, error) {
-		res, j, err := ready(ctx, s.until(in.Wait), func() ([]core.PackageResult, *core.Job, error) {
+		res, p, err := ready(ctx, s.until(in.Wait), "search_packages", func() ([]core.PackageResult, *core.Job, error) {
 			return svc.Jobs.SearchPackages(ctx, in.Query, in.Limit)
 		})
-		if err != nil {
-			return nil, err
-		}
-		if j != nil {
-			return later(j, "search_packages"), nil
+		if p != nil || err != nil {
+			return p, err
 		}
 		return map[string][]core.PackageResult{"results": res}, nil
 	})
@@ -598,14 +569,11 @@ func New(svc *core.Service, version string, scope auth.Scope, maxWait time.Durat
 		Limit int    `json:"limit,omitempty" jsonschema:"how many (default 20, at most 200)"`
 		waitIn
 	}) (any, error) {
-		res, j, err := ready(ctx, s.until(in.Wait), func() ([]core.OptionDoc, *core.Job, error) {
+		res, p, err := ready(ctx, s.until(in.Wait), "search_options", func() ([]core.OptionDoc, *core.Job, error) {
 			return svc.Jobs.SearchOptions(ctx, in.Host, in.Query, cmp.Or(in.Limit, 20))
 		})
-		if err != nil {
-			return nil, err
-		}
-		if j != nil {
-			return later(j, "search_options"), nil
+		if p != nil || err != nil {
+			return p, err
 		}
 		return map[string][]core.OptionDoc{"results": res}, nil
 	})
@@ -826,13 +794,13 @@ func New(svc *core.Service, version string, scope auth.Scope, maxWait time.Durat
 		}
 		return waitJob(ctx, j, s.until(in.Wait)), nil
 	})
-	tool(s, "get_job", "Where a job stands: its state (queued, running, passed, failed or cancelled), a check's summary, and the end of its output. Waits at most wait seconds for a queued or running job to end. A tool that answered {id, kind, state, next} answers at once from the job's result once it has passed: call it again. The server keeps the last 50 jobs, none from before a restart.", func(ctx context.Context, in struct {
+	tool(s, "get_job", "Where a job stands: its state (queued, running, passed, failed or cancelled), a check's summary, and the end of its output. Waits at most wait seconds for a queued or running job to end. Once the job has ended, call again a tool that answered {id, kind, state, next}: it answers at once. The server keeps its last jobs, none from before a restart.", func(ctx context.Context, in struct {
 		ID string `json:"id"`
 		waitIn
 	}) (jobOut, error) {
-		j, ok := svc.Jobs.Get(in.ID)
-		if !ok {
-			return jobOut{}, &core.Error{Kind: core.ErrNotFound, Msg: "no job " + in.ID + ": the server keeps the last 50 jobs, and none from before a restart"}
+		j, err := svc.Jobs.Lookup(in.ID)
+		if err != nil {
+			return jobOut{}, err
 		}
 		return waitJob(ctx, j, s.until(in.Wait)), nil
 	})
