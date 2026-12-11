@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"slices"
@@ -334,7 +335,9 @@ func cominInsights(healthy []Host, deploys []MachineDeployment, remotes []string
 			}
 		}
 	}
-	unproven := false // some machine pulls our owner/repo from an address nothing proves
+	// Machines on another repository, and on our owner/repo at an address nothing proves yet, each with the first such remote.
+	var elsewhereHosts, unproven []string
+	var maybe string
 	for _, h := range healthy {
 		if !h.Checks.Comin {
 			off = append(off, h.Name)
@@ -348,11 +351,12 @@ func cominInsights(healthy []Host, deploys []MachineDeployment, remotes []string
 			return same(r) || ok && proofs[k] != nil && proofs[k].has > 0 && proofs[k].lacks == 0
 		}) {
 			other = append(other, h.Name)
-			if elsewhere == "" {
-				elsewhere = h.Checks.CominRemotes[0]
+			r := h.Checks.CominRemotes[0]
+			if _, ok := alias(r); ok {
+				unproven, maybe = append(unproven, h.Name), cmp.Or(maybe, r)
+			} else {
+				elsewhereHosts, elsewhere = append(elsewhereHosts, h.Name), cmp.Or(elsewhere, r)
 			}
-			_, ok := alias(h.Checks.CominRemotes[0])
-			unproven = unproven || ok
 		}
 	}
 	var out []Insight
@@ -362,13 +366,19 @@ func cominInsights(healthy []Host, deploys []MachineDeployment, remotes []string
 			Detail: "comin is off on them, so they change only when someone runs nixos-rebuild there. Turn on services.comin with the Forgejo repository as its remote (the starter fleet does it in modules/common.nix)."})
 	}
 	if len(other) > 0 {
-		detail := fmt.Sprintf("These machines deploy from %s, not from the repository this console pushes to, so changes made here never reach them. Point services.comin.remotes at the Forgejo repository.", elsewhere)
-		if unproven {
-			detail = fmt.Sprintf("These machines deploy from %s: the same owner and repository as %s, the remote this console pushes to, at another address, but nothing shows it is the same repository yet (they deployed no commit this console has, or one it lacks). If it is, add the address in Settings → Forgejo, under other addresses of this repository. If not, changes made here never reach them: point services.comin.remotes at the Forgejo repository.", elsewhere, remotes[0])
+		deploy := func(hs []string) string { return map[bool]string{true: "deploys", false: "deploy"}[len(hs) == 1] }
+		var detail []string
+		if len(elsewhereHosts) > 0 {
+			detail = append(detail, fmt.Sprintf("%s %s from %s, not from the repository this console pushes to, so changes made here never reach them. Point services.comin.remotes at the Forgejo repository.",
+				list(elsewhereHosts), deploy(elsewhereHosts), elsewhere))
+		}
+		if len(unproven) > 0 {
+			detail = append(detail, fmt.Sprintf("%s %s from %s: the same owner and repository as %s, the remote this console pushes to, at another address, but nothing shows it is the same repository yet (no commit this console has was deployed from it, or one it lacks was). If it is, add the address in Settings → Forgejo, under other addresses of this repository. If not, changes made here never reach them: point services.comin.remotes at the Forgejo repository.",
+				list(unproven), deploy(unproven), maybe, remotes[0]))
 		}
 		out = append(out, Insight{ID: "comin-other-repo", Severity: "warning", Hosts: other,
 			Title:  "comin pulls another repository",
-			Detail: detail})
+			Detail: strings.Join(detail, " ")})
 	}
 	return out
 }
@@ -430,7 +440,7 @@ func reportInsights(hosts []Host) []Insight {
 	if len(old) > 0 {
 		out = append(out, Insight{ID: "report-module-old", Severity: "warning", Hosts: old, Link: "#/deployments",
 			Title:  fmt.Sprintf("%s %s an older deployment report module", list(old), map[bool]string{true: "loads", false: "load"}[len(old) == 1]),
-			Detail: "An older module says less: version 2 added what Nix said when a build fails and the commits comin cannot evaluate (which otherwise look like a machine that is behind); version 3 reads what the machine boots next from the profile its boot loader starts (older ones read the system profile, which comin never sets), says what comin last switched to, and sends stalledAfter. Update the report module, then commit and push it: comin deploys it on every machine."})
+			Detail: "It reads what the machine boots next from a profile comin never sets, so Deployments may show a system it will not boot, and the oldest copies send neither what Nix said when a build fails nor the commits comin cannot evaluate. Update the report module, then commit and push it: comin deploys it on every machine."})
 	}
 	if len(none) > 0 {
 		out = append(out, Insight{ID: "report-module-missing", Severity: "warning", Hosts: none, Link: "#/deployments",
@@ -460,7 +470,7 @@ func list(xs []string) string {
 
 // stalledDetail says what a stalled machine needs.
 func stalledDetail(d MachineDeployment) string {
-	return fmt.Sprintf("%s sends heartbeats, but for over %d hours has reported nothing about %.7s, the last commit of %s: no build, no deployment, no failure. It still runs %.7s. comin may have dropped the commit, as comin 0.14 does with one that arrives while it builds an older one. Restart comin on %s (systemctl restart comin), or push a new commit.",
+	return fmt.Sprintf("%s sends heartbeats, but for over %d hours has reported nothing about %.7s, the last commit of %s: no build, no deployment, no failure. It still runs %.7s. comin may have dropped the commit, as comin does with one that arrives while it builds an older one. Restart comin on %s (systemctl restart comin), or push a new commit.",
 		d.Host, d.StalledAfter, d.Target, d.Branch, d.Commit, d.Host)
 }
 

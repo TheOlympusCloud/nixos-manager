@@ -381,7 +381,14 @@ func TestCominOtherAddressOfTheSameRepository(t *testing.T) {
 		t.Errorf("ares deploys the console's commits; pi pulls another path: %+v", in)
 	}
 	ok(t, d.Record(ReportIn{Host: "hades", Commit: sha('e'), Ref: "origin/main", Status: "done"}, now))
-	if in := other(console); strings.Join(in.Hosts, ",") != "ares,hades,pi" {
+	in = other(console)
+	if strings.Join(in.Hosts, ",") != "ares,hades,pi" {
 		t.Errorf("hades deploys a commit the console does not have: %+v", in)
+	}
+	// Each kind of remote gets its own words: pi's is another repository, ares' and hades' maybe this one.
+	if !strings.Contains(in.Detail, "pi deploys from https://git.example/Pablo/other-config.git, not from the repository this console pushes to") ||
+		!strings.Contains(in.Detail, "ares and hades deploy from "+byName+": the same owner and repository as "+console) ||
+		strings.Contains(in.Detail, "other-config.git: the same owner") {
+		t.Errorf("mixed remotes: %s", in.Detail)
 	}
 }
