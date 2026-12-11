@@ -548,6 +548,13 @@ from the remote (`ssh://git@host:2222/o/r.git` → `https://host/o/r`); set
 another host, port or http under **Web address** if Forgejo's web UI is elsewhere.
 Commit statuses go to Forgejo's API at the same address.
 
+The machines' comin may pull the repository through another address than the
+remote here: its name over HTTPS there, an IP over SSH here. Health takes a
+comin remote with the same owner and repository on another host for this
+repository once the machines that pull it deploy commits this working copy
+has, and none it lacks. To say so before anything is deployed, list the
+address under **Other addresses of this repository**.
+
 **Forgejo Actions.** The starter fleet has `.forgejo/workflows/check.yml`: on
 every push to a branch, a runner runs `nix flake check` and builds every
 machine, in the `nixos/nix` image (it fetches the commit and its history with
@@ -929,8 +936,36 @@ the machine page has the same in its **Deployment** card, and the fleet graph
 marks each machine deployed, behind, failed or silent. **Health** flags a failed
 deployment, a machine behind for over an hour, and one that stopped reporting.
 
+**Builds comin cancelled.** comin cancels a running build when a newer commit
+arrives, and reports the cancelled one as failed, with only `context canceled`
+as the error. Such a report shows as cancelled for a newer commit
+(`superseded`), not as a failure, and offers nothing to revert, when both hold:
+
+- its error ends in `context canceled`, with no error from Nix before it
+  (`error: …`, `builder failed`, `failed with exit code`). A build that really
+  failed while comin cancelled it keeps Nix's error, and stays failed;
+- the branch it was built from (its `ref`) already held a newer commit when
+  the report arrived: when this working copy's copy of the branch got it, as
+  for *behind*.
+
+**Stalled machines.** comin 0.14 can drop the newer commit after such a
+cancel: the machine keeps sending heartbeats and reports nothing more. A
+machine that is behind, sends heartbeats, and has reported nothing about its
+branch's last commit for `fleet.deployReport.stalledAfter` hours since that
+commit arrived (3 by default, `null` never) is *stalled*. Health and the
+notifications name the commit comin did not pick up, and say to restart comin
+there (`systemctl restart comin`) or push a new commit.
+
 Every 15 minutes each machine also sends a heartbeat with the system it runs,
-the one it booted and the one it boots next. A machine that has not reported for
+the one it booted, the one it boots next, and the one comin last switched to on
+its main branch. What it boots next is the system of the profile set last:
+installing a system (`switch-to-configuration switch` or `boot`) makes it the
+boot loader's default entry, `nixos-rebuild` sets `/nix/var/nix/profiles/system`
+first, and comin sets its own, `/nix/var/nix/profiles/system-profiles/comin`,
+never the system one (a trial on a testing branch sets none). When the boot
+default is not what comin switched to (someone ran `nixos-rebuild switch` or
+`boot` there after comin, or rolled back), Health says the machine will boot an
+older system. A machine that has not reported for
 `fleet.deployReport.silentAfter` hours (2 by default) is flagged as silent,
 whatever its deployment state: an up-to-date machine that dies no longer stays
 green. Set `silentAfter = null;` on a machine that is often off, such as a
@@ -1284,7 +1319,8 @@ Docker image bring them; Settings says which one is missing otherwise.
 **Settings → Notifications** sends a message when:
 
 - a machine fails to build or deploy a commit (once per machine and commit);
-- a machine has been behind its branch for over an hour (and is not silent);
+- a machine has been behind its branch for over an hour (and is not silent),
+  or comin did not pick up its branch's last commit (stalled);
 - a machine stops reporting (see `silentAfter` above);
 - the commit the fleet's branch points at does not evaluate, as a whole or for
   a machine, so comin cannot deploy it (told only after a second evaluation
@@ -1480,6 +1516,12 @@ service log) or `Via: token ci (K3J9QW2M4X1A)`, the token's name and id. A
 commit message may not bring its own `Via` trailer.
 
 ## Upgrading
+
+From a version before cancelled builds and stalled machines: update the
+report module from Health (version 3), then commit and push it. Older copies
+read what a machine boots next from `/nix/var/nix/profiles/system`, which
+comin never sets, so Deployments showed the system `nixos-rebuild` last
+installed there; they also send no `stalledAfter`, so 3 hours applies.
 
 From a version before the light defaults, which keep the server from
 building:
