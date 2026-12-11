@@ -25,7 +25,9 @@ const maxDropped = 20
 // DeleteBranch deletes a local branch, and with remote its branch on the
 // remote too. It refuses the current branch, a branch the machines deploy
 // (the main branch their comin follows, main by default), and a testing branch
-// that a trial is on (it is ahead of its main branch on the remote). Unless
+// that a trial is on (it is ahead of its main branch on the remote); and any
+// other branch until the working copy's evaluation says which branches the
+// machines' comin follows (it queues the evaluation when none is at hand). Unless
 // discard, it also refuses a branch with commits no deploy branch has, here or
 // on the remote; a branch squashed into main with Merge counts as one.
 func (s *Service) DeleteBranch(ctx context.Context, name string, remote, discard bool) (BranchDeleted, error) {
@@ -34,7 +36,10 @@ func (s *Service) DeleteBranch(ctx context.Context, name string, remote, discard
 	if err := r.checkBranch(ctx, name); err != nil {
 		return out, err
 	}
-	m, _, _ := s.Jobs.Model(ctx, "working") // the machines' comin branches, when an evaluation is at hand
+	m, _, err := s.Jobs.Model(ctx, "working") // the machines' comin branches; queued when not evaluated yet
+	if err != nil {
+		return out, err
+	}
 	follows := cominFollows(ctx, r, m)
 	deploy := []string{defaultBranch}
 	trialMain := "" // the main branch of the machine whose testing branch this is
@@ -73,6 +78,9 @@ func (s *Service) DeleteBranch(ctx context.Context, name string, remote, discard
 	}
 	if slices.Contains(deploy, name) {
 		return out, errorf(ErrConflict, "the machines deploy %s: it is not deleted", name)
+	}
+	if m == nil {
+		return out, errorf(ErrConflict, "the branches the machines' comin follows are not known yet: try again once the fleet is evaluated")
 	}
 	pushed := tip("refs/remotes/origin/" + name)
 	if main := tip("refs/remotes/origin/" + trialMain); trialMain != "" && pushed != "" && main != "" && pushed != main && r.isAncestor(ctx, main, pushed) {

@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -28,6 +29,12 @@ func TestDeleteBranch(t *testing.T) {
 	// A branch whose commits main has goes, here and, with remote, on the remote.
 	gitOut(t, s.Repo.Dir, "branch", "merged", "main")
 	gitOut(t, s.Repo.Dir, "push", "-q", "origin", "merged")
+	// Not before the working copy is evaluated: its machines' comin may follow any branch.
+	write(t, s.Repo, "scratch", "x\n")
+	if _, err := s.DeleteBranch(ctx, "merged", true, false); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "not known yet") || remoteRef(t, s, "merged") == "" {
+		t.Fatalf("deleting before the evaluation: %v", err)
+	}
+	readyModel(t, s, "working")
 	d, err := s.DeleteBranch(ctx, "merged", true, false)
 	ok(t, err)
 	if !d.Remote || len(d.Dropped) != 0 || d.Commit == "" || remoteRef(t, s, "merged") != "" || strings.Contains(gitOut(t, s.Repo.Dir, "branch"), "merged") {

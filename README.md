@@ -1494,7 +1494,8 @@ diffs of `diff` and `show_commit` are cut at 15 000 characters.
 deletes a local branch, and with `remote` its branch on the remote. It refuses
 the current branch, a branch the machines deploy (`main`, or the main branch
 their comin follows), and a `testing-<host>` branch with a trial on it (end the
-trial first). A branch with commits that no deploy branch has, here or on the
+trial first). Until the working copy is evaluated, which branches the machines
+deploy is not known, so it refuses then too: try again once it is. A branch with commits that no deploy branch has, here or on the
 remote, is refused unless `discard_unmerged`: the answer lists them, and
 `commit` is the branch's last commit, so `create_branch` with `from` brings it
 back while git keeps it. A branch squashed into `main` with `merge_branch`

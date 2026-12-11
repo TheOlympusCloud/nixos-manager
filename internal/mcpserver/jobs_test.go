@@ -281,6 +281,8 @@ func TestDeleteBranchTool(t *testing.T) {
 	}
 	refused("work", "current", map[string]any{"name": "work", "discard_unmerged": true})
 	gitIn(t, dir, "switch", "-q", "main")
+	refused("work", "not known yet", map[string]any{"name": "work", "discard_unmerged": true}) // until the evaluation says what the machines deploy
+	call(t, cs, "fleet_overview", nil, nil)
 	refused("main", "current", map[string]any{"name": "main"}) // the current branch here, and the deployed one
 	refused("work", "an idea", map[string]any{"name": "work"})
 

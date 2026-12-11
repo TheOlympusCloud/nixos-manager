@@ -1379,6 +1379,7 @@ func TestCancelAndDeleteBranchOverHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.svc.Switch(ctx, "main")
+	e.ready(t, "/api/model", nil) // which branches the machines deploy
 	if code := withToken("edit", "POST", "/api/branches/delete", map[string]any{"name": "old"}); code != 403 {
 		t.Fatalf("delete with an edit token: %d", code)
 	}
