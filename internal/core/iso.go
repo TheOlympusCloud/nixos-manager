@@ -203,7 +203,7 @@ func (is *ISOs) run(ctx context.Context, job *Job, iso ISO) (err error) {
 	cmd.Stdout, cmd.Stderr = job, job
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
-			return errors.New("stopped: the build ran out of time")
+			return stopped(ctx, "build")
 		}
 		return fmt.Errorf("failed: %v", err)
 	}

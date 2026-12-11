@@ -213,6 +213,7 @@ func (js *Jobs) modelFor(tree, key string) (*Model, *Job, error) {
 			if key != "model:working" {
 				j.keep.Store(true)
 			}
+			j.skip.Store(false) // the files came back to this tree: it is wanted again
 			return nil, j, nil
 		}
 	}
@@ -276,10 +277,8 @@ func (js *Jobs) waitModel(ctx context.Context, tree string) (*Model, error) {
 		if m != nil || err != nil {
 			return m, err
 		}
-		select {
-		case <-j.Done():
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		if err := await(ctx, j); err != nil {
+			return nil, err
 		}
 	}
 	return nil, errors.New("the fleet evaluation kept being dropped before the check could read it; run the check again")
@@ -305,7 +304,7 @@ func modelFailed(m *Model) bool {
 func (j *Job) finishedState() bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return j.state == "passed" || j.state == "failed"
+	return ended(j.state)
 }
 
 // runModel evaluates every configuration of the flake in tree, one nix process
@@ -313,6 +312,9 @@ func (j *Job) finishedState() bool {
 func (js *Jobs) runModel(ctx context.Context, job *Job) error {
 	m := &Model{Tree: job.tree, Hosts: []Host{}, Homes: []Home{}, Inputs: []Input{}}
 	defer func() {
+		if cancelled(ctx) { // half an evaluation: the next request starts again
+			return
+		}
 		js.mu.Lock()
 		js.keepModel(job.tree, m)
 		js.mu.Unlock()

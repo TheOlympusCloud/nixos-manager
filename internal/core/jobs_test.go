@@ -214,7 +214,7 @@ func TestChecksRunOneAtATimeInOrder(t *testing.T) {
 	ctx := context.Background()
 	s, release := gatedService(t)
 	a := must[*Job](t)(s.Jobs.Submit(ctx, JobRequest{Kind: "check"}))
-	b := must[*Job](t)(s.Jobs.Submit(ctx, JobRequest{Kind: "check"}))
+	b := must[*Job](t)(s.Jobs.Submit(ctx, JobRequest{Kind: "check", Targets: []string{"x"}})) // the same request would join a
 	for a.Info(false).State != "running" {
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -425,7 +425,7 @@ func TestJobReadStreams(t *testing.T) {
 	if string(chunk) != "hello " || done {
 		t.Fatalf("first read %q %v", chunk, done)
 	}
-	go func() { j.Write([]byte("world")); j.finish(true) }()
+	go func() { j.Write([]byte("world")); j.finish("passed") }()
 	<-waitCh
 	chunk, _, _ = j.Read(6)
 	<-j.Done()
@@ -524,4 +524,95 @@ func TestNixTimeoutKillsItsChildren(t *testing.T) {
 			t.Fatalf("%s: the child of nix still runs", name)
 		}
 	}
+}
+
+// A client whose call timed out asks again: it gets the job already waiting or
+// running for the same request, not a second one.
+func TestARepeatedRequestGetsTheSameJob(t *testing.T) {
+	ctx := context.Background()
+	s, release := gatedService(t)
+	// Every flake command waits for release, so each job stays queued or running.
+	s.Jobs.Nix = script(t, "nix", strings.Replace(gateNix, `*"flake check"*)`, `*"flake "*)`, 1))
+	check := must[*Job](t)(s.Jobs.Submit(ctx, JobRequest{Kind: "check", Targets: []string{"a", "b"}}))
+	if again := must[*Job](t)(s.Jobs.Submit(ctx, JobRequest{Kind: "check", Targets: []string{"b", "a"}})); again != check {
+		t.Fatalf("the same check queued twice: %s and %s", check.ID, again.ID)
+	}
+	if other := must[*Job](t)(s.Jobs.Submit(ctx, JobRequest{Kind: "check", Targets: []string{"a"}})); other == check {
+		t.Fatal("a check of other targets shares the job")
+	}
+	lock := must[*Job](t)(s.Jobs.Submit(ctx, JobRequest{Kind: "lock"}))
+	if again := must[*Job](t)(s.Jobs.Submit(ctx, JobRequest{Kind: "lock"})); again != lock {
+		t.Fatal("the same lock queued twice")
+	}
+	update := must[*Job](t)(s.Jobs.Submit(ctx, JobRequest{Kind: "update", Inputs: []string{"nixpkgs", "home-manager"}}))
+	if again := must[*Job](t)(s.Jobs.Submit(ctx, JobRequest{Kind: "update", Inputs: []string{"home-manager", "nixpkgs"}})); again != update {
+		t.Fatal("the same update queued twice")
+	}
+	if all := must[*Job](t)(s.Jobs.Submit(ctx, JobRequest{Kind: "update"})); all == update {
+		t.Fatal("an update of every input shares the job of two")
+	}
+	release()
+	wait(t, check)
+	wait(t, update)
+	if again := must[*Job](t)(s.Jobs.Submit(ctx, JobRequest{Kind: "update", Inputs: []string{"nixpkgs", "home-manager"}})); again == update {
+		t.Fatal("a finished job was given again")
+	}
+}
+
+func TestCancel(t *testing.T) {
+	ctx := context.Background()
+	s, release := gatedService(t)
+	running := must[*Job](t)(s.Jobs.Submit(ctx, JobRequest{Kind: "check"}))
+	queued := must[*Job](t)(s.Jobs.Submit(ctx, JobRequest{Kind: "check", Targets: []string{"x"}}))
+	for running.Info(false).State != "running" {
+		time.Sleep(5 * time.Millisecond)
+	}
+	must[*Job](t)(s.Jobs.Cancel(queued.ID))
+	if info := queued.Info(true); info.State != "cancelled" || !info.Started.IsZero() {
+		t.Fatalf("queued job: %+v", info)
+	}
+	must[*Job](t)(s.Jobs.Cancel(running.ID))
+	if info := wait(t, running); info.State != "cancelled" || !strings.Contains(info.Output, "stopped: cancelled") {
+		t.Fatalf("running job: %+v", info)
+	}
+	if st := must[Status](t)(s.Status(ctx)); st.StagedChecked {
+		t.Fatal("a cancelled check counts as passed")
+	}
+	if _, err := s.Jobs.Cancel(running.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("cancelling a finished job: %v", err)
+	}
+	if _, err := s.Jobs.Cancel("j999"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cancelling no job: %v", err)
+	}
+	release()
+	// The lane goes on: the next check runs and passes.
+	if info := wait(t, must[*Job](t)(s.Jobs.Submit(ctx, JobRequest{Kind: "check"}))); info.State != "passed" {
+		t.Fatalf("next check: %+v", info)
+	}
+}
+
+// A cancelled evaluation leaves nothing behind: asking for the model again
+// evaluates it again.
+func TestCancelledModelIsNotKept(t *testing.T) {
+	ctx := context.Background()
+	s := newService(t)
+	s.Jobs.Nix = script(t, "nix", "#!/bin/sh\ncase \"$*\" in *\" hash path \"*) echo sha256-fake; exit 0 ;; esac\nsleep 30\n")
+	must[string](t)(s.Write("a.nix", "{}", ""))
+	_, j, err := s.Jobs.Model(ctx, "working")
+	if err != nil || j == nil {
+		t.Fatalf("model: %v %v", j, err)
+	}
+	for j.Info(false).State != "running" {
+		time.Sleep(5 * time.Millisecond)
+	}
+	must[*Job](t)(s.Jobs.Cancel(j.ID))
+	if info := wait(t, j); info.State != "cancelled" {
+		t.Fatalf("model job: %+v", info)
+	}
+	m, again, err := s.Jobs.Model(ctx, "working")
+	if err != nil || m != nil || again == nil || again == j {
+		t.Fatalf("after the cancel: model %v, job %v, %v", m, again, err)
+	}
+	s.Jobs.Cancel(again.ID)
+	wait(t, again)
 }

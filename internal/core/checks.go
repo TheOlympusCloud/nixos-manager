@@ -183,7 +183,7 @@ func (js *Jobs) buildSystems(ctx context.Context, job *Job, src string, build []
 		sum.Failed = names
 		job.Write([]byte(tail(out.buf.String(), 40) + "\n"))
 		if ctx.Err() != nil {
-			return fmt.Errorf("stopped: the job ran out of time")
+			return stopped(ctx, "job")
 		}
 		return fmt.Errorf("failed: %v", err)
 	}

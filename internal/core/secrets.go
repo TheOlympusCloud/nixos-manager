@@ -984,10 +984,8 @@ func (js *Jobs) ModulesOn(ctx context.Context, wait bool) (map[string][]string, 
 		if !wait {
 			return nil, nil
 		}
-		select {
-		case <-j.Done():
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		if err := await(ctx, j); err != nil {
+			return nil, err
 		}
 	}
 	return nil, errorf(ErrConflict, "the working copy kept changing while it was evaluated: try again")

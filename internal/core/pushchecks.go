@@ -223,10 +223,12 @@ func passedText(base string, built, evaluated []string) string {
 }
 
 // checkStatus is the commit status a finished check gives: success, failure,
-// or error when it ran out of time before it could tell.
+// or error when it was cancelled or ran out of time before it could tell.
 func checkStatus(info JobInfo) (string, string) {
 	sum, last := info.Summary, string(lastLine([]byte(info.Output)))
 	switch {
+	case info.State == "cancelled":
+		return "error", "Not checked to the end: the check was cancelled"
 	case info.State == "passed" && sum != nil:
 		return "success", passedText(sum.Base, sum.Built, sum.EvaluatedOnly)
 	case info.State == "passed":
