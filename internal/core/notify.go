@@ -553,6 +553,10 @@ func deployEvents(m *Model, ov DeployOverview, now time.Time) []Event {
 				Message: fmt.Sprintf("It runs %.7s, %d commit%s behind %s. comin may fail to evaluate or build the new one, or cannot reach Forgejo: journalctl -u comin on %s says why.",
 					d.Commit, d.Behind, map[bool]string{true: "", false: "s"}[d.Behind == 1], d.Branch, d.Host)})
 		}
+		if d.State == "stalled" {
+			out = append(out, Event{Key: "deploy-stalled:" + d.Host + ":" + d.Target, Kind: "deploy-stuck", Severity: "warning", Hosts: hosts, Link: "#/deployments",
+				Title: fmt.Sprintf("comin on %s did not pick up %.7s", d.Host, d.Target), Message: stalledDetail(d)})
+		}
 		if d.Silent {
 			out = append(out, Event{Key: "host-silent:" + d.Host, Kind: "host-silent", Severity: "warning", Hosts: hosts, Link: "#/deployments",
 				Title: fmt.Sprintf("%s stopped reporting", d.Host),

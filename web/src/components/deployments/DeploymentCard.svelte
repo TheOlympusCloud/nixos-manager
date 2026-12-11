@@ -1,6 +1,6 @@
 <script lang="ts">
   import { frame } from '../../lib/ascii'
-  import { driftDetail, excerpt, failedStep, short, silenceDetail, stateDetail } from '../../lib/deployments'
+  import { driftDetail, excerpt, failedStep, reportText, short, silenceDetail, stateDetail } from '../../lib/deployments'
   import { deployOf, deploys, watchDeployments } from '../../lib/deployments.svelte'
   import { link } from '../../lib/router.svelte'
   import { ago } from '../../lib/util'
@@ -63,9 +63,9 @@
       <ol class="hist" aria-label="Recent reports">
         {#each history as r (r.at + r.commit + r.phase)}
           <li>
-            <span class="dot {r.status === 'failed' ? 'err' : 'ok'}" aria-hidden="true"></span>
+            <span class="dot {r.status === 'failed' ? 'err' : r.status === 'superseded' ? 'off' : 'ok'}" aria-hidden="true"></span>
             <span class="mono">{short(r.commit)}</span>
-            <span class="muted">{r.phase === 'eval' ? 'evaluation failed' : r.phase === 'build' ? `build ${r.status}` : r.status === 'done' ? 'deployed' : 'deploy failed'}</span>
+            <span class="muted">{reportText(r)}</span>
             <span class="spacer"></span>
             <span class="muted small">{ago(r.at)}</span>
           </li>

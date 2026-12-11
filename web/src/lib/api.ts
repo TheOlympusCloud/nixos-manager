@@ -614,18 +614,26 @@ export type FleetDeps = { hosts: FleetDepsHost[]; rows: DepRow[] }
 
 // ---- deployments (what comin reports from each machine) ----
 
-/** One report: comin deployed (phase deploy: done, failed) or built (phase build: built, already built, failed) a commit. */
+/**
+ * One report: comin deployed (phase deploy: done, failed) or built (phase build: built, already built, failed) a commit.
+ * superseded: a failure that was only comin cancelling it for a newer commit.
+ */
 export type DeployReport = { at: string; commit: string; ref?: string; phase: 'deploy' | 'build' | 'eval'; status: string; error?: string; generation?: string }
-/** never: no deployment reported; unknown: its commit is not in the working copy or not on the branch. */
-export type DeployState = 'current' | 'behind' | 'failed' | 'unknown' | 'never'
-/** What a machine last said it runs (/run/current-system), booted, and boots next (the system profile). */
-export type SystemState = { at: string; current: string; booted?: string; profile?: string; reboot: boolean }
+/**
+ * never: no deployment reported; unknown: its commit is not in the working copy or not on the branch;
+ * stalled: behind, sending heartbeats, but silent about the branch's last commit for stalledAfter hours.
+ */
+export type DeployState = 'current' | 'behind' | 'stalled' | 'failed' | 'unknown' | 'never'
+/** What a machine last said it runs (/run/current-system), booted, boots next (the boot loader's default) and comin last switched to. */
+export type SystemState = { at: string; current: string; booted?: string; profile?: string; switched?: string; reboot: boolean }
 export type MachineDeployment = {
   host: string
   state: DeployState
   /** No report for more than silentAfter hours (0: never flagged), whatever the state. */
   silent: boolean
   silentAfter: number
+  /** Hours it may say nothing about its branch's last commit before it is stalled (0: never). */
+  stalledAfter: number
   /** It sends heartbeats (a report module from before them does not). */
   heartbeats: boolean
   /** Its last report used the shared fleet token, not its own. */

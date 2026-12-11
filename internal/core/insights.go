@@ -458,6 +458,12 @@ func list(xs []string) string {
 	return strings.Join(xs[:len(xs)-1], ", ") + " and " + xs[len(xs)-1]
 }
 
+// stalledDetail says what a stalled machine needs.
+func stalledDetail(d MachineDeployment) string {
+	return fmt.Sprintf("%s sends heartbeats, but for over %d hours has reported nothing about %.7s, the last commit of %s: no build, no deployment, no failure. It still runs %.7s. comin may have dropped the commit, as comin 0.14 does with one that arrives while it builds an older one. Restart comin on %s (systemctl restart comin), or push a new commit.",
+		d.Host, d.StalledAfter, d.Target, d.Branch, d.Commit, d.Host)
+}
+
 // deployInsights flags fleet machines whose last deployment failed, that lag
 // behind their branch, that stopped reporting, or that report without
 // heartbeats.
@@ -509,6 +515,10 @@ func deployInsights(m *Model, deploys []MachineDeployment, now time.Time) []Insi
 			out = append(out, Insight{ID: "deploy-failed:" + d.Host, Severity: "error", Hosts: []string{d.Host}, Link: "#/deployments",
 				Title:  fmt.Sprintf("%s failed to %s %.7s", d.Host, what, f.Commit),
 				Detail: fmt.Sprintf("%s %s Deployments shows the error; journalctl -u comin on the machine has the whole log.", msg, runs)})
+		case d.State == "stalled":
+			out = append(out, Insight{ID: "deploy-stalled:" + d.Host, Severity: "warning", Hosts: []string{d.Host}, Link: "#/deployments",
+				Title:  fmt.Sprintf("comin on %s did not pick up %.7s", d.Host, d.Target),
+				Detail: stalledDetail(d)})
 		case d.State == "behind" && !d.Silent && now.Sub(d.BehindSince) > behindAfter: // silent says why it is behind
 			behind = append(behind, d.Host)
 		case d.State == "never" && d.LastSeen.IsZero():
