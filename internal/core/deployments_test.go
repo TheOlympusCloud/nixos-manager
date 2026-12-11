@@ -781,7 +781,7 @@ const (
 
 // comin cancels a running build when a newer commit arrives, and reports the
 // cancelled one as failed. That report is superseded, not a failure: nothing
-// to revert. When comin then drops the newer commit (OLYMPUS-498), the machine
+// to revert. When comin then drops the newer commit (ares, 2026-12-11), the machine
 // keeps sending heartbeats and reports nothing more: after stalledAfter hours
 // it is stalled, and Health names the commit comin did not pick up.
 func TestSupersededBuildsAndStalledMachines(t *testing.T) {
