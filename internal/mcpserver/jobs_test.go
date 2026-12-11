@@ -325,3 +325,45 @@ func TestReadResultsFit(t *testing.T) {
 		}
 	}
 }
+
+// updateNix answers nix flake update after $UPDATE_SECONDS by moving nixpkgs
+// to a new revision in the flake.lock of the flake it is given.
+const updateNix = `#!/bin/sh
+case "$*" in *" hash path "*) echo sha256-fake; exit ;; esac
+case "$*" in *"eval --json"*) echo '{"nixos":[],"home":[],"darwin":[]}'; exit ;; esac
+case "$*" in *"flake update"*)
+  sleep "${UPDATE_SECONDS:-0}"
+  for a in "$@"; do case "$a" in path:*) d="${a#path:}" ;; esac; done
+  sed 's/"rev": "old"/"rev": "new"/; s/"lastModified": 1/"lastModified": 2/' "$d/flake.lock" > "$d/flake.lock.new" && mv "$d/flake.lock.new" "$d/flake.lock" ;;
+esac
+echo "nix $*"
+`
+
+const lockWith = `{"nodes": {"root": {"inputs": {"nixpkgs": "nixpkgs"}},
+ "nixpkgs": {"locked": {"type": "github", "owner": "NixOS", "repo": "nixpkgs", "rev": "old", "lastModified": 1}, "original": {"type": "github", "owner": "NixOS", "repo": "nixpkgs"}}},
+ "root": "root", "version": 7}
+`
+
+// A flake_update polled with get_job comes back with what it changed.
+func TestGetJobGivesAnUpdatesResult(t *testing.T) {
+	cs, svc := session(t)
+	nix := filepath.Join(t.TempDir(), "nix")
+	os.WriteFile(nix, []byte(updateNix), 0o755)
+	svc.Jobs.Nix = nix
+	t.Setenv("UPDATE_SECONDS", "2")
+	stageFile(t, cs, "flake.lock", lockWith)
+	var job jobOut
+	if res := call(t, cs, "flake_update", map[string]any{"inputs": []string{"nixpkgs"}, "wait": 0}, &job); res.IsError || job.State == "passed" || job.Result != nil {
+		t.Fatalf("flake_update: %s", text(res))
+	}
+	job = pollJob(t, cs, job.ID)
+	if job.State != "passed" || job.Result == nil || len(job.Result.Inputs) != 1 {
+		t.Fatalf("the update: %+v", job)
+	}
+	if c := job.Result.Inputs[0]; c.Name != "nixpkgs" || c.Status != "updated" || c.FromRev != "old" || c.ToRev != "new" || c.CompareURL == "" {
+		t.Fatalf("the change: %+v", c)
+	}
+	if lock, _, err := svc.Read("flake.lock"); err != nil || !strings.Contains(lock, `"rev": "new"`) {
+		t.Fatalf("flake.lock in the working copy: %v\n%s", err, lock)
+	}
+}

@@ -1464,10 +1464,11 @@ that waits for a job takes `wait`, the seconds to wait, at most and by default
 `NIXMGR_MCP_WAIT` (45 s).
 
 - `run_check`, `flake_lock` and `flake_update` answer with the job: its `id`,
-  `kind` and `state`, a check's `summary` and the end of its output (the last
-  12 000 characters). While the job is still `queued` or `running`, call
-  `get_job` with its `id` (it takes `wait` too) until the state is `passed`,
-  `failed` or `cancelled`.
+  `kind` and `state`, a check's `summary`, once a lock or update passed the
+  inputs it changed in `flake.lock` (`result.inputs`), and the end of its
+  output (the last 12 000 characters). While the job is still `queued` or
+  `running`, call `get_job` with its `id` (it takes `wait` too) until the state
+  is `passed`, `failed` or `cancelled`.
 - The tools that need the fleet's evaluation, a search index or option values
   (`fleet_overview`, `fleet_insights`, `host_details`, `model_diff`,
   `compare_option`, `search_packages`, `search_options`,
@@ -1495,10 +1496,10 @@ deletes a local branch, and with `remote` its branch on the remote. It refuses
 the current branch, a branch the machines deploy (`main`, or the main branch
 their comin follows), and a `testing-<host>` branch with a trial on it (end the
 trial first). Until the working copy is evaluated, which branches the machines
-deploy is not known, so it refuses then too: try again once it is. A branch with commits that no deploy branch has, here or on the
-remote, is refused unless `discard_unmerged`: the answer lists them, and
-`commit` is the branch's last commit, so `create_branch` with `from` brings it
-back while git keeps it. A branch squashed into `main` with `merge_branch`
+deploy is not known, so it refuses then too: try again once it is. A branch
+with commits that no deploy branch has, here or on the remote, is refused
+unless `discard_unmerged`: the answer lists them, and `commit` is the branch's
+last commit, so `create_branch` with `from` brings it back while git keeps it. A branch squashed into `main` with `merge_branch`
 still has its own commits, so it needs `discard_unmerged` too.
 
 ### Token scopes
