@@ -215,7 +215,7 @@ func (s *Server) apiMux() *http.ServeMux {
 			return
 		}
 		d, err := s.Svc.DeleteBranch(r.Context(), in.Name, in.Remote, in.DiscardUnmerged)
-		if err != nil && len(d.Dropped) > 0 { // refused for these commits: the UI asks before dropping them
+		if err != nil && len(d.Dropped) > 0 && !in.DiscardUnmerged { // refused for these commits: the UI asks before dropping them
 			respondCode(w, http.StatusConflict, map[string]any{"error": err.Error(), "dropped": d.Dropped, "more": d.More})
 			return
 		}
