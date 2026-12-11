@@ -36,10 +36,12 @@ export type CheckSummary = {
   download?: string
   unpacked?: string
 }
+/** What deleting a branch dropped: its commits no deploy branch has (the first 20; more counts the rest). */
+export type BranchDeleted = { branch: string; commit: string; remote: boolean; dropped: Commit[]; more?: number }
 export type Commit = { sha: string; short: string; author: string; email: string; date: string; subject: string }
 export type CommitDetail = { sha: string; author: string; email: string; date: string; message: string; diff: string }
 export type Target = { kind: 'nixos' | 'home' | 'darwin'; name: string; attr: string }
-export type JobState = 'queued' | 'running' | 'passed' | 'failed'
+export type JobState = 'queued' | 'running' | 'passed' | 'failed' | 'cancelled'
 export type Job = {
   id: string
   /** update-branch: nix flake update for a scheduled update, never in the working copy. iso: an installer ISO. */
@@ -391,6 +393,7 @@ export const api = {
   branches: () => get<{ current: string; branches: string[] }>('/api/branches'),
   createBranch: (name: string) => post('/api/branches', { name, from: '' }),
   switchBranch: (name: string) => post('/api/switch', { name }),
+  deleteBranch: (name: string, remote: boolean, discardUnmerged: boolean) => post<BranchDeleted>('/api/branches/delete', { name, remote, discardUnmerged }),
   /** full: in light mode, push only a commit that passed a check here, as full mode does. */
   push: (force = false, full = false) => post<{ output: string }>('/api/push', { force, full }).then((r) => r.output),
   setMode: (light: boolean) => post<{ light: boolean }>('/api/mode', { light }),
@@ -401,6 +404,7 @@ export const api = {
   jobs: () => get<{ jobs: Job[] }>('/api/jobs').then((r) => r.jobs ?? []),
   job: (id: string) => get<Job>(`/api/jobs/${encodeURIComponent(id)}`),
   jobEventsUrl: (id: string) => `/api/jobs/${encodeURIComponent(id)}/events`,
+  cancelJob: (id: string) => post<Job>(`/api/jobs/${encodeURIComponent(id)}/cancel`),
 
   // These answer 202 while a job computes the result; the body's `state` says which.
   model: () => get<ModelReply>('/api/model', { at: 'working' }),
@@ -585,7 +589,7 @@ export type ISO = {
   /** The pushed commit it installs, and its branch. */
   commit: string
   branch: string
-  state: 'queued' | 'running' | 'failed' | 'ready'
+  state: 'queued' | 'running' | 'failed' | 'cancelled' | 'ready'
   /** The build's job, while the server keeps it. */
   job?: string
   started: string

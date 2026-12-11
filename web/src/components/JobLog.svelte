@@ -64,6 +64,15 @@
 
   const kinds: Record<string, string> = { check: 'Check', lock: 'Flake lock', update: 'Input update', 'update-branch': 'Scheduled update', model: 'Evaluation', options: 'Option index', packages: 'Package index', system: 'Deployed systems' }
   const running = $derived(jobState === 'queued' || jobState === 'running' || jobState === '')
+  // Evaluations and search indexes are asked for again by the views that wait on them: no button.
+  const cancellable = $derived(running && !!job && ['check', 'lock', 'update', 'iso'].includes(job.kind))
+  async function cancel() {
+    try {
+      await api.cancelJob(jobId) // the stream's done event then shows it
+    } catch (e) {
+      report(e, 'Cannot cancel the job')
+    }
+  }
 </script>
 
 {#if !compact}
@@ -71,6 +80,7 @@
     <div class="title">
       <strong>{job?.commit ? `${jobTitle(job)} · ${jobId}` : `${kinds[job?.kind ?? ''] ?? 'Job'} ${jobId}`}</strong>
       <span class="state s-{jobState || 'queued'} {running ? 'badge busy' : ''}" role="status">{jobState || 'connecting'}{running ? '…' : ''}</span>
+      {#if cancellable}<button class="cancel" onclick={cancel} title="Stop it: its Nix processes are killed">Cancel</button>{/if}
     </div>
     {#if job?.targets?.length}<div class="muted small">also dry-built: {job.targets.join(', ')}</div>{/if}
     {#if job?.commit}<div class="muted small">commit <span class="mono">{job.commit.slice(0, 12)}</span>, compared with the last checked commit before it</div>{/if}
@@ -82,6 +92,7 @@
     {#each summaryLines(job.summary, !!job.commit) as line (line)}<li>{line}</li>{/each}
   </ul>
 {/if}
+{#if compact && cancellable}<div class="cancel-row"><button class="cancel" onclick={cancel} title="Stop it: its Nix processes are killed">Cancel</button></div>{/if}
 <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrollable log must be reachable by keyboard) -->
 <pre
   class="log"
@@ -110,6 +121,17 @@
   }
   .s-failed::before {
     content: '✖ ';
+  }
+  .s-cancelled {
+    color: var(--fg-muted);
+  }
+  .s-cancelled::before {
+    content: '○ ';
+  }
+  .cancel-row {
+    display: flex;
+    flex: none;
+    justify-content: flex-end;
   }
   .summary {
     flex: none;

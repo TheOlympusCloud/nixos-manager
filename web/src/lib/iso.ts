@@ -33,6 +33,8 @@ export function isoState(i: ISO): { dot: 'busy' | 'err' | 'ok'; text: string } {
       return { dot: 'busy', text: 'Building' }
     case 'failed':
       return { dot: 'err', text: 'Failed' }
+    case 'cancelled':
+      return { dot: 'err', text: 'Cancelled' }
     default:
       return { dot: 'ok', text: 'Ready' }
   }
