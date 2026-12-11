@@ -162,6 +162,11 @@ func Insights(m *Model, deploys []MachineDeployment, remotes []string, tip *Comm
 	return out
 }
 
+// fileName is a name in systemPackages that is a file, not a package: what
+// makeDesktopItem (papercut-client.desktop) or writeText (printers.conf) make.
+// "unknown" is a package whose name host.nix could not read.
+var fileName = regexp.MustCompile(`\.[A-Za-z]+$|^unknown$`)
+
 // missingPackages finds repository packages that every healthy machine has but one.
 func missingPackages(healthy []Host) []Insight {
 	if len(healthy) < 3 {
@@ -170,7 +175,7 @@ func missingPackages(healthy []Host) []Insight {
 	count := map[string]int{}
 	for _, h := range healthy {
 		for _, p := range h.Packages {
-			if slices.ContainsFunc(p.Files, func(f string) bool { return f != "nixos" }) {
+			if !fileName.MatchString(p.Name) && slices.ContainsFunc(p.Files, func(f string) bool { return f != "nixos" }) {
 				count[p.Name]++
 			}
 		}

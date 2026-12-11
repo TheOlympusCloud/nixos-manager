@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -296,6 +297,33 @@ func TestUncheckedCommitInsight(t *testing.T) {
 	}
 	if in := insightByID(Insights(&Model{}, nil, nil, nil, now), "unchecked-commit"); in.ID != "" {
 		t.Fatalf("no tip: %+v", in)
+	}
+}
+
+// Only packages are compared: a desktop entry or another file a module puts in
+// systemPackages (makeDesktopItem, writeText) is not a package a machine lacks.
+func TestMissingPackageIgnoresFiles(t *testing.T) {
+	pkgs := func(names ...string) []Package {
+		var out []Package
+		for _, n := range names {
+			out = append(out, Package{Name: n, Files: []string{"modules/common.nix"}})
+		}
+		return out
+	}
+	m := &Model{Hosts: []Host{
+		{Name: "ares", Packages: pkgs("papercut-client", "papercut-client.desktop", "printers.conf", "python3.12", "unknown")},
+		{Name: "hades", Packages: pkgs("papercut-client", "papercut-client.desktop", "printers.conf", "python3.12", "unknown")},
+		{Name: "athena", Packages: pkgs()},
+	}}
+	var got []string
+	for _, in := range Insights(m, nil, nil, nil, time.Now()) {
+		if strings.HasPrefix(in.ID, "missing-package:") {
+			got = append(got, strings.TrimPrefix(in.ID, "missing-package:"))
+		}
+	}
+	slices.Sort(got)
+	if strings.Join(got, ",") != "papercut-client,python3.12" {
+		t.Errorf("missing-package for %v, want papercut-client and python3.12", got)
 	}
 }
 
