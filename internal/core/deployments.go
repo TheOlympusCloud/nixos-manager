@@ -461,10 +461,10 @@ type MachineDeployment struct {
 	// only reports deployments: it is silent when behind for 7 days.
 	Silent      bool `json:"silent"`
 	SilentAfter int  `json:"silentAfter"`
+	Heartbeats  bool `json:"heartbeats"` // it sends them
 	// StalledAfter is how many hours it may say nothing about its branch's
 	// last commit while it sends heartbeats before its state is stalled; 0 never.
-	StalledAfter int  `json:"stalledAfter"`
-	Heartbeats   bool `json:"heartbeats"` // it sends them
+	StalledAfter int `json:"stalledAfter"`
 	// SharedToken: its last report used the shared fleet token, not its own.
 	SharedToken bool `json:"sharedToken,omitempty"`
 	// System is what it last said it runs, boots and boots next.
@@ -663,9 +663,10 @@ func (d *Deployments) Overview(ctx context.Context, model *Model, now time.Time)
 			m.StalledAfter = *l.StalledAfter
 		}
 		if m.State == "behind" && m.Heartbeats && !m.Silent && m.StalledAfter > 0 &&
-			!slices.ContainsFunc(m.Reports, func(r DeployReport) bool { return r.Commit == m.Target }) &&
-			now.Sub(d.repo.arrived(ctx, refs+m.Branch)) > time.Duration(m.StalledAfter)*time.Hour {
-			m.State = "stalled"
+			!slices.ContainsFunc(m.Reports, func(r DeployReport) bool { return r.Commit == m.Target }) {
+			if at := d.repo.arrived(ctx, refs+m.Branch); !at.IsZero() && now.Sub(at) > time.Duration(m.StalledAfter)*time.Hour {
+				m.State = "stalled"
+			}
 		}
 		ov.Machines = append(ov.Machines, m)
 	}
