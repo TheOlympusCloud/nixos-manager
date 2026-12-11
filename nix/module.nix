@@ -134,6 +134,18 @@ in
       '';
     };
 
+    minFreeGiB = mkOption {
+      type = types.ints.unsigned;
+      default = 2;
+      description = ''
+        Free space, in GiB, under which the service queues no Nix job (evaluation, check, package index,
+        installer ISO) and Health warns, on the file system of the Nix store or of `dataDir`. Editing,
+        committing and pushing keep working. Every 10 minutes, when the store's file system has less than
+        one GiB more than this, the `nixos-manager-gc` service collects garbage; set
+        `systemd.services.nixos-manager-gc.enable = false` to keep only the daily collection.
+      '';
+    };
+
     extraEnvironment = mkOption {
       type = types.attrsOf types.str;
       default = { };
@@ -168,6 +180,22 @@ in
       # When free space falls under 1 GiB while Nix builds or downloads, collect garbage until 3 GiB are free.
       min-free = lib.mkDefault (1024 * 1024 * 1024);
       max-free = lib.mkDefault (3 * 1024 * 1024 * 1024);
+    };
+
+    # The daily collection is not enough when evaluations fill the store within a day: collect garbage
+    # whenever the store's file system has less than a GiB above the space the service keeps free.
+    systemd.services.nixos-manager-gc = {
+      description = "Collect Nix garbage when nixos-manager's disk runs low";
+      startAt = lib.mkDefault "*:0/10";
+      path = [ config.nix.package ];
+      serviceConfig.Type = "oneshot";
+      script = ''
+        free=$(df --output=avail -B1 /nix/store | tail -n 1)
+        if [ "$free" -lt ${toString ((cfg.minFreeGiB + 1) * 1024 * 1024 * 1024)} ]; then
+          echo "$((free >> 20)) MiB free on the store's file system: collecting garbage"
+          nix-collect-garbage
+        fi
+      '';
     };
 
     users.users.nixos-manager = {
@@ -227,6 +255,7 @@ in
         # Builds (a check builds the machines a change touches) and store writes go through the daemon.
         NIX_REMOTE = "daemon";
         NIXMGR_CHECK_BUILD = if cfg.checks.build then "1" else "0";
+        NIXMGR_MIN_FREE_GIB = toString cfg.minFreeGiB;
       }
       // lib.optionalAttrs (cfg.remote != null) { NIXMGR_REMOTE = cfg.remote; }
       // cfg.extraEnvironment;
@@ -243,6 +272,14 @@ in
         Restart = "on-failure";
         RestartSec = 5;
         UMask = "0077";
+
+        # A small host: one evaluation at a time takes about a gigabyte (NIXMGR_EVAL_JOBS), and the
+        # service gives way to the host's other work. Builds and downloads run in the nix-daemon.
+        MemoryHigh = lib.mkDefault "1536M";
+        MemoryMax = lib.mkDefault "2G";
+        OOMPolicy = lib.mkDefault "continue"; # the evaluation the kernel stops fails, the service stays
+        CPUWeight = lib.mkDefault 20;
+        IOSchedulingClass = lib.mkDefault "idle";
 
         # Hardening. Nix needs: the daemon socket (connecting works on a read-only mount), the network
         # (fetching flake inputs, git and SSH to the remote) and a writable home ($HOME/.cache/nix).
