@@ -489,7 +489,13 @@ func (js *Jobs) evalJSON(ctx context.Context, src string, args map[string]string
 	for _, k := range slices.Sorted(maps.Keys(args)) {
 		call += " " + k + " = " + nixString(args[k]) + ";"
 	}
-	cmd := js.nixCmd(ctx, js.nixArgs("eval", "--json", "--expr", call+" }")...)
+	eval := []string{"eval", "--json", "--expr", call + " }"}
+	if js.Light() {
+		// No check here reuses the machines' derivations: compute their paths without writing
+		// thousands of .drv files to the store for each evaluated tree.
+		eval = slices.Insert(eval, 2, "--read-only")
+	}
+	cmd := js.nixCmd(ctx, js.nixArgs(eval...)...)
 	var stderr bytes.Buffer
 	stdout := capped{max: maxEvalOutput}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

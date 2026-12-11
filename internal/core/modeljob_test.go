@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -365,9 +366,16 @@ echo '{"ok":true}'
 	ok(t, js.evalJSON(ctx, "/src", map[string]string{"host": "pi", "pathsJSON": `[["a"]]`}, "{ flakeRef, host, pathsJSON }: { }", &out))
 	got := fileOf(t, calls)
 	want := `) { flakeRef = "path:/src?narHash=sha256-a%2Bb%2Fc%3D"; host = "pi"; pathsJSON = "[[\"a\"]]"; }` + "\n"
-	if !out.OK || strings.Contains(got, "--impure") || !strings.HasSuffix(got, want) {
+	if !out.OK || strings.Contains(got, "--impure") || strings.Contains(got, "--read-only") || !strings.HasSuffix(got, want) {
 		t.Fatalf("calls:\n%s\nwant the call to end with %s", got, want)
 	}
+	// Light mode writes no derivations: no check reuses them.
+	js.light.Store(true)
+	ok(t, js.evalJSON(ctx, "/src", nil, "{ flakeRef }: { }", &out))
+	if got := fileOf(t, calls); !strings.Contains(got, " eval --json --read-only --expr ") {
+		t.Fatalf("light mode calls:\n%s", got)
+	}
+	js.light.Store(false)
 	if err := js.evalJSON(ctx, "/src", nil, "unlocked", &out); err == nil || !strings.Contains(err.Error(), "run Lock") {
 		t.Fatalf("an input missing from flake.lock: %v", err)
 	}
@@ -400,6 +408,51 @@ func TestEvalIsPureWithRealNix(t *testing.T) {
 	err := js.evalJSON(ctx, src, nil, `{ flakeRef }: (builtins.getFlake flakeRef).leak`, &got)
 	if err == nil || !strings.Contains(err.Error(), "forbidden in pure eval") || strings.Contains(err.Error(), "AGE-SECRET") {
 		t.Fatalf("reading a file of the server: %v", err)
+	}
+}
+
+// With real Nix, in light mode: the fleet model has each machine's system and
+// derivation paths, the ones a normal evaluation gives, but none of its .drv
+// files were written to the store.
+func TestLightModelWritesNoDerivationsWithRealNix(t *testing.T) {
+	if os.Getenv("NIXMGR_NIX_TESTS") == "" {
+		t.Skip("needs real Nix and network access: set NIXMGR_NIX_TESTS=1")
+	}
+	ctx := context.Background()
+	s := NewService(newRepo(t))
+	if _, err := s.Repo.Seed(templates.Fleet); err != nil {
+		t.Fatal(err)
+	}
+	// A system of its own, so no other test has written its derivation.
+	def := fileText(t, s.Repo, "hosts/example/default.nix")
+	write(t, s.Repo, "hosts/example/default.nix", strings.Replace(def, "system.stateVersion",
+		fmt.Sprintf("environment.etc.read-only-test.text = %q;\n  system.stateVersion", t.Name()+time.Now().String()), 1))
+	if info := wait40(t, must[*Job](t)(s.Jobs.Submit(ctx, JobRequest{Kind: "lock"}))); info.State != "passed" {
+		t.Fatalf("lock: %s", info.Output)
+	}
+	ok(t, s.Jobs.SetLight(true))
+	_, j, err := s.Jobs.Model(ctx, "working")
+	ok(t, err)
+	wait40(t, j)
+	m := readyModel(t, s, "working")
+	i := slices.IndexFunc(m.Hosts, func(h Host) bool { return h.Name == "example" })
+	if m.Error != "" || i < 0 || m.Hosts[i].Error != "" {
+		t.Fatalf("model: %+v\n%s", m, j.Info(true).Output)
+	}
+	h := m.Hosts[i]
+	if !strings.HasSuffix(h.Toplevel, ".drv") || h.Detail == nil || !reportPath.MatchString(h.Detail.SystemPath) || h.Detail.SystemPath == "" {
+		t.Fatalf("example: toplevel %q, detail %+v", h.Toplevel, h.Detail)
+	}
+	if _, err := os.Stat(h.Toplevel); !os.IsNotExist(err) {
+		t.Fatalf("light mode wrote %s (%v)", h.Toplevel, err)
+	}
+	out, err := exec.Command("nix", "--extra-experimental-features", "nix-command flakes", "eval", "--raw",
+		"path:"+s.Repo.Dir+"#nixosConfigurations.example.config.system.build.toplevel").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != h.Detail.SystemPath {
+		t.Fatalf("a normal evaluation gives %s (%v), light mode %s", out, err, h.Detail.SystemPath)
+	}
+	if _, err := os.Stat(h.Toplevel); err != nil {
+		t.Fatalf("a normal evaluation wrote no %s: the derivation paths differ (%v)", h.Toplevel, err)
 	}
 }
 
