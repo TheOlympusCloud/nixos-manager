@@ -430,7 +430,7 @@ func reportInsights(hosts []Host) []Insight {
 	if len(old) > 0 {
 		out = append(out, Insight{ID: "report-module-old", Severity: "warning", Hosts: old, Link: "#/deployments",
 			Title:  fmt.Sprintf("%s %s an older deployment report module", list(old), map[bool]string{true: "loads", false: "load"}[len(old) == 1]),
-			Detail: "It does not send what Nix said when a build fails, nor report a commit comin cannot evaluate, which then looks like a machine that is behind. Update the report module, then commit and push it: comin deploys it on every machine."})
+			Detail: "An older module says less: version 2 added what Nix said when a build fails and the commits comin cannot evaluate (which otherwise look like a machine that is behind); version 3 reads what the machine boots next from the profile its boot loader starts (older ones read the system profile, which comin never sets), says what comin last switched to, and sends stalledAfter. Update the report module, then commit and push it: comin deploys it on every machine."})
 	}
 	if len(none) > 0 {
 		out = append(out, Insight{ID: "report-module-missing", Severity: "warning", Hosts: none, Link: "#/deployments",
@@ -469,7 +469,7 @@ func stalledDetail(d MachineDeployment) string {
 // heartbeats.
 func deployInsights(m *Model, deploys []MachineDeployment, now time.Time) []Insight {
 	var out []Insight
-	var behind, silent, never, legacy, shared, manual, unfinished, reboot []string
+	var behind, silent, never, legacy, shared, manual, unfinished, reboot, older []string
 	reporting := false
 	for _, d := range deploys {
 		reporting = reporting || len(d.Reports) > 0
@@ -493,6 +493,9 @@ func deployInsights(m *Model, deploys []MachineDeployment, now time.Time) []Insi
 		}
 		if d.System != nil && d.System.Reboot {
 			reboot = append(reboot, d.Host)
+		}
+		if s := d.System; s != nil && s.Profile != "" && s.Switched != "" && s.Profile != s.Switched {
+			older = append(older, d.Host)
 		}
 		switch {
 		case d.State == "failed" && d.Failure != nil:
@@ -555,6 +558,17 @@ func deployInsights(m *Model, deploys []MachineDeployment, now time.Time) []Insi
 		out = append(out, Insight{ID: "reboot-pending", Severity: "info", Hosts: reboot, Link: "#/deployments",
 			Title:  fmt.Sprintf("%s %s a reboot", list(reboot), map[bool]string{true: "needs", false: "need"}[len(reboot) == 1]),
 			Detail: "A deployment changed the kernel, its modules or the initrd, which only a reboot loads: until then the machine runs the old kernel."})
+	}
+	if len(older) > 0 {
+		boots := ""
+		for _, d := range deploys {
+			if slices.Contains(older, d.Host) {
+				boots += fmt.Sprintf(" %s boots %s.", d.Host, d.System.Profile)
+			}
+		}
+		out = append(out, Insight{ID: "boot-older", Severity: "warning", Hosts: older, Link: "#/deployments",
+			Title:  fmt.Sprintf("%s will boot an older system", list(older)),
+			Detail: "Its boot loader's default entry is not the system comin last switched to: someone ran nixos-rebuild switch or boot there after comin, or rolled back. After a reboot it runs that system until comin deploys a commit that changes it." + boots + " To boot comin's system instead, run /nix/var/nix/profiles/system-profiles/comin/bin/switch-to-configuration boot there as root."})
 	}
 	if len(shared) > 0 {
 		out = append(out, Insight{ID: "deploy-shared-token", Severity: "warning", Hosts: shared, Link: "#/deployments",

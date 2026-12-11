@@ -482,7 +482,7 @@ func TestHeartbeatsAndSystemSnapshots(t *testing.T) {
 	dir := t.TempDir()
 	d := must[*Deployments](t)(OpenDeployments(dir, newRepo(t)))
 	now := time.Now().UTC().Truncate(time.Second)
-	beat := ReportIn{Host: "pi", Phase: "heartbeat", Current: storePath('a', "pi"), Booted: storePath('b', "pi"), Profile: storePath('a', "pi"), Reboot: true, SilentAfter: 2}
+	beat := ReportIn{Host: "pi", Phase: "heartbeat", Current: storePath('a', "pi"), Booted: storePath('b', "pi"), Profile: storePath('a', "pi"), Switched: storePath('a', "pi"), Reboot: true, SilentAfter: 2}
 	for name, in := range map[string]ReportIn{
 		"commit":       {Host: "pi", Phase: "heartbeat", Commit: sha('a')},
 		"status":       {Host: "pi", Phase: "heartbeat", Status: "done"},
@@ -492,6 +492,8 @@ func TestHeartbeatsAndSystemSnapshots(t *testing.T) {
 		"profile":      {Host: "pi", Phase: "heartbeat", Profile: storePath('a', "pi") + "\n"},
 		"negative":     {Host: "pi", Phase: "heartbeat", SilentAfter: -1},
 		"a year":       {Host: "pi", Phase: "heartbeat", SilentAfter: 24*366 + 1},
+		"switched":     {Host: "pi", Phase: "heartbeat", Switched: "/nix/var/nix/profiles/system-profiles/comin"},
+		"stalled":      {Host: "pi", Phase: "heartbeat", StalledAfter: ip(-1)},
 		"deploy paths": {Host: "pi", Commit: sha('a'), Status: "done", Current: "relative"},
 	} {
 		if err := d.Record(in, now); !errors.Is(err, ErrInvalid) {
@@ -503,7 +505,7 @@ func TestHeartbeatsAndSystemSnapshots(t *testing.T) {
 		t.Fatalf("a heartbeat became a deployment report: %v", d.reports)
 	}
 	l := d.live["pi"]
-	if !l.Seen.Equal(now.Add(-time.Hour)) || !l.Beat.Equal(l.Seen) || l.SilentAfter != 2 || l.System == nil || l.System.Current != beat.Current || !l.System.Reboot || l.System.Booted != beat.Booted {
+	if !l.Seen.Equal(now.Add(-time.Hour)) || !l.Beat.Equal(l.Seen) || l.SilentAfter != 2 || l.System == nil || l.System.Current != beat.Current || !l.System.Reboot || l.System.Booted != beat.Booted || l.System.Switched != beat.Switched {
 		t.Fatalf("after a heartbeat: %+v %+v", l, l.System)
 	}
 	// A deployment report moves the snapshot and the last report, not the heartbeat.

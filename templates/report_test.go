@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // reporter writes the command report-deployments.nix builds: writeShellApplication's
@@ -30,7 +31,7 @@ func reporter(t *testing.T, url, tokenFile, stateDir, root string) string {
 		t.Fatal(err)
 	}
 	script := "#!/usr/bin/env bash\nset -o errexit\nset -o nounset\nset -o pipefail\n" +
-		"url='" + url + "'\ntoken_file='" + tokenFile + "'\nhost='pi'\nstate_dir='" + stateDir + "'\nsilent_after=2\nroot='" + root + "'\n" + string(body)
+		"url='" + url + "'\ntoken_file='" + tokenFile + "'\nhost='pi'\nstate_dir='" + stateDir + "'\nsilent_after=2\nstalled_after=5\nroot='" + root + "'\n" + string(body)
 	p := filepath.Join(t.TempDir(), "report-deployment")
 	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -126,7 +127,7 @@ func TestReportDeploymentScript(t *testing.T) {
 	s := <-got
 	want := map[string]any{"host": "pi", "commit": sha, "phase": "deploy", "status": "failed", "ref": "origin/main",
 		"generation": "5f1c", "error": "error: \"quoted\"\nsecond line",
-		"current": "/nix/store/" + sys, "booted": "/nix/store/" + sys, "profile": "/nix/store/" + sys, "reboot": false, "sendsClosure": true}
+		"current": "/nix/store/" + sys, "booted": "/nix/store/" + sys, "profile": "/nix/store/" + sys, "switched": "", "reboot": false, "sendsClosure": true}
 	if s.auth != "Bearer nxh_secret" || s.contentType != "application/json" || len(s.body) != len(want) {
 		t.Fatalf("request: %+v", s)
 	}
@@ -146,7 +147,7 @@ func TestReportDeploymentScript(t *testing.T) {
 	fakeSystem(t, root, next, sys)
 	run("heartbeat")
 	if s := <-got; s.body["phase"] != "heartbeat" || s.body["current"] != "/nix/store/"+next || s.body["booted"] != "/nix/store/"+sys ||
-		s.body["reboot"] != true || s.body["silentAfter"] != float64(2) || s.body["commit"] != nil || s.body["sendsClosure"] != true || len(s.body) != 8 {
+		s.body["reboot"] != true || s.body["silentAfter"] != float64(2) || s.body["stalledAfter"] != float64(5) || s.body["commit"] != nil || s.body["sendsClosure"] != true || len(s.body) != 10 {
 		t.Errorf("heartbeat: %+v", s.body)
 	}
 
@@ -176,6 +177,68 @@ func TestReportDeploymentScript(t *testing.T) {
 	}
 	if out := run("heartbeat"); !strings.Contains(out, "could not report") {
 		t.Errorf("an unreachable manager says nothing to a heartbeat: %q", out)
+	}
+}
+
+// profileAt points a profile under root at a system, as set at a time: the
+// link's own time says which profile was set last.
+func profileAt(t *testing.T, root, profile, system string, at time.Time) {
+	t.Helper()
+	p := filepath.Join(root, "nix", "var", "nix", "profiles", profile)
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	os.MkdirAll(filepath.Join(root, "nix", "store", system), 0o755)
+	os.Remove(p)
+	if err := os.Symlink(filepath.Join(root, "nix", "store", system), p); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("touch", "-h", "-d", at.Format(time.RFC3339), p).CombinedOutput(); err != nil {
+		t.Fatalf("touch: %v %s", err, out)
+	}
+}
+
+// What a machine boots next is what its boot loader starts by default: the
+// system of the profile set last. comin sets its own profile
+// (system-profiles/comin), never /nix/var/nix/profiles/system, which keeps
+// whatever nixos-rebuild last installed. Each report also says which system
+// comin last switched to.
+func TestReportReadsTheBootDefault(t *testing.T) {
+	srv, got, _ := fakeManager(t)
+	dir := t.TempDir()
+	tokenFile := filepath.Join(dir, "token")
+	os.WriteFile(tokenFile, []byte("nxh_secret"), 0o600)
+	root := filepath.Join(dir, "root")
+	installed := strings.Repeat("a", 32) + "-nixos-system-ares-26.05"
+	cominSys := strings.Repeat("b", 32) + "-nixos-system-ares-26.11"
+	manual := strings.Repeat("c", 32) + "-nixos-system-ares-26.11"
+	fakeSystem(t, root, cominSys, cominSys)
+	script := reporter(t, srv.URL, tokenFile, filepath.Join(dir, "state"), root)
+	now := time.Now()
+	beat := func() (string, string) {
+		t.Helper()
+		if out, err := exec.Command(script, "heartbeat").CombinedOutput(); err != nil {
+			t.Fatalf("heartbeat: %v %s", err, out)
+		}
+		s := <-got
+		p, _ := s.body["profile"].(string)
+		w, _ := s.body["switched"].(string)
+		return p, w
+	}
+
+	// Before comin ever switched: the system profile.
+	profileAt(t, root, "system", installed, now.Add(-48*time.Hour))
+	if p, w := beat(); p != "/nix/store/"+installed || w != "" {
+		t.Errorf("before comin: profile %q, switched %q", p, w)
+	}
+	// comin switched since (ares and hades on 2026-12-11).
+	profileAt(t, root, "system-profiles/comin", cominSys, now.Add(-time.Hour))
+	profileAt(t, root, "system-profiles/comin-12-link", cominSys, now.Add(-time.Hour))
+	if p, w := beat(); p != "/nix/store/"+cominSys || w != "/nix/store/"+cominSys {
+		t.Errorf("after comin: profile %q, switched %q", p, w)
+	}
+	// Someone ran nixos-rebuild boot there afterwards.
+	profileAt(t, root, "system", manual, now)
+	if p, w := beat(); p != "/nix/store/"+manual || w != "/nix/store/"+cominSys {
+		t.Errorf("after nixos-rebuild: profile %q, switched %q", p, w)
 	}
 }
 

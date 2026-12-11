@@ -25,9 +25,9 @@ case "$*" in
     comin=true; module=0; version=7; url=""; managed="hosts/$host/managed.json"
     case $host in
       old) version=1 ;;
-      quiet) module=2 ;;
-      current) module=${REPORT_MODULE_CURRENT:-2}; url=http://manager:8080 ;;
-      lab) module=2; managed="machines/lab/managed.json" ;;
+      quiet) module=3 ;;
+      current) module=${REPORT_MODULE_CURRENT:-3}; url=http://manager:8080 ;;
+      lab) module=3; managed="machines/lab/managed.json" ;;
       nocomin) comin=false ;;
       broken) echo "error: infinite recursion encountered" >&2; exit 1 ;;
     esac
@@ -84,7 +84,7 @@ func TestUpdateReportModule(t *testing.T) {
 	}
 
 	// A repository whose module is newer than this server's is not downgraded.
-	t.Setenv("REPORT_MODULE_CURRENT", "3")
+	t.Setenv("REPORT_MODULE_CURRENT", "4")
 	write(t, s.Repo, "modules/report-deployment.sh", "# a newer copy\n")
 	_, err = s.UpdateReportModule(ctx, "")
 	isErr(t, err, ErrConflict)
@@ -127,7 +127,7 @@ func TestReportModuleInsights(t *testing.T) {
 		return out
 	}
 	const at = "http://manager:8080"
-	got := ids(reportInsights([]Host{host("a", true, 2, at), host("b", true, 1, at), host("c", true, 0, ""), host("d", false, 0, ""), host("e", true, 2, "")}))
+	got := ids(reportInsights([]Host{host("a", true, reportModuleVersion, at), host("b", true, 2, at), host("c", true, 0, ""), host("d", false, 0, ""), host("e", true, reportModuleVersion, "")}))
 	if len(got) != 3 || !slices.Equal(got["report-module-old"], []string{"b"}) || !slices.Equal(got["report-module-missing"], []string{"c"}) || !slices.Equal(got["report-no-url"], []string{"e"}) {
 		t.Fatalf("insights %v", got)
 	}

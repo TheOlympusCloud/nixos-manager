@@ -38,6 +38,7 @@ let
       host=${lib.escapeShellArg config.services.comin.hostname}
       state_dir=${stateDir}
       silent_after=${toString (if cfg.silentAfter == null then 0 else cfg.silentAfter)}
+      stalled_after=${toString (if cfg.stalledAfter == null then 0 else cfg.stalledAfter)}
       root=
     ''
     + builtins.readFile ./report-deployment.sh;
@@ -66,12 +67,18 @@ in
       example = null;
       description = "Hours without a report after which nixos-manager flags this machine as silent. null for a machine that is often off, like a laptop: it is never flagged.";
     };
+    stalledAfter = lib.mkOption {
+      type = lib.types.nullOr (lib.types.ints.between 1 8784);
+      default = 3;
+      example = 12;
+      description = "Hours this machine may send heartbeats without reporting anything about the last commit of the branch comin follows, after that commit arrived, before nixos-manager flags it as stalled: comin dropped the commit. Raise it for a machine that builds for hours; null never flags it.";
+    };
     version = lib.mkOption {
       type = lib.types.int;
-      default = 2;
+      default = 3;
       readOnly = true;
       internal = true;
-      description = "What this module sends, so nixos-manager can offer a newer one: 2 adds the end of comin's log to a failure and reports commits comin cannot evaluate. Copies without this option send deployments, builds and heartbeats only.";
+      description = "What this module sends, so nixos-manager can offer a newer one: 2 adds the end of comin's log to a failure and reports commits comin cannot evaluate; 3 reads what the machine boots next from the profile the boot loader starts (comin never sets /nix/var/nix/profiles/system), adds the system comin last switched to, and stalledAfter. Copies without this option send deployments, builds and heartbeats only.";
     };
   };
 

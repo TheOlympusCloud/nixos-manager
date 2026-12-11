@@ -1,11 +1,12 @@
 # Body of the report-deployment command (report-deployments.nix sets url,
-# token_file, host, state_dir, silent_after and root before it). comin runs it
+# token_file, host, state_dir, silent_after, stalled_after and root before it). comin runs it
 # after each deployment, and in newer versions after each build, with COMIN_*
 # variables describing it; a timer runs it with "heartbeat" every 15 minutes,
 # and another with "eval" every 2 minutes, which reports once a commit comin
 # could not evaluate (comin runs no command after an evaluation). A failure
 # carries the end of comin's log, where Nix says what failed. Every report
-# says which system the machine runs, boots and boots next.
+# says which system the machine runs, booted, boots next and comin last
+# switched to.
 # Reports that cannot be delivered wait, in order, in $state_dir/pending.jsonl;
 # every later run sends them first. When the reply to the run's own report
 # asks for it, the run also posts the closure of the system the machine runs
@@ -77,14 +78,35 @@ flush() {
   [[ ${#waiting[@]} -eq 0 ]]
 }
 
+# boot_default prints the system the boot loader starts by default. Installing
+# a system (switch-to-configuration switch or boot) makes it the default entry,
+# and what installs one sets a profile first: nixos-rebuild the system profile,
+# comin its own, system-profiles/comin, never the system one. So the profile
+# set last is the one the default entry boots.
+# shortcut: a switch that failed before installing the boot loader moved its
+# profile but not the default entry; read loader.conf or grub.cfg if that matters.
+boot_default() {
+  local p last='' t latest=-1
+  for p in "$root/nix/var/nix/profiles/system" "$root"/nix/var/nix/profiles/system-profiles/*; do
+    if [[ -L $p && ! $p =~ -[0-9]+-link$ ]] && t=$(stat -c %Y "$p" 2>/dev/null) && ((t > latest)); then
+      latest=$t last=$p
+    fi
+  done
+  if [[ -n $last ]]; then
+    link "${last#"$root"}"
+  fi
+}
+
 # snapshot sets system to what runs now. A reboot is needed when the running
 # kernel, initrd or kernel modules are not the booted ones (a container has none).
 link() { readlink -e "$root$1" 2>/dev/null || true; }
 snapshot() {
-  local current booted profile reboot=false f
+  local current booted profile switched reboot=false f
   current=$(link /run/current-system)
   booted=$(link /run/booted-system)
-  profile=$(link /nix/var/nix/profiles/system)
+  profile=$(boot_default)
+  # comin sets its profile on its main branch only: a trial (testing branch) uses test, which installs nothing.
+  switched=$(link /nix/var/nix/profiles/system-profiles/comin)
   if [[ -n $current && -n $booted ]]; then
     for f in kernel initrd kernel-modules; do
       if [[ $(link "/run/booted-system/$f") != "$(link "/run/current-system/$f")" ]]; then
@@ -93,7 +115,7 @@ snapshot() {
     done
   fi
   running=${current#"$root"}
-  system=(--arg current "$running" --arg booted "${booted#"$root"}" --arg profile "${profile#"$root"}" --argjson reboot "$reboot")
+  system=(--arg current "$running" --arg booted "${booted#"$root"}" --arg profile "${profile#"$root"}" --arg switched "${switched#"$root"}" --argjson reboot "$reboot")
 }
 
 # asked says whether the reply to the run's own report (status $1) asks for
@@ -196,12 +218,13 @@ report() {
     # Waiting comin reports go first: they say what was deployed. While one
     # still waits, the heartbeat says the machine is up but not what it runs,
     # which the console would compare with an older deployment.
-    system=(--arg current "" --arg booted "" --arg profile "" --argjson reboot false)
+    system=(--arg current "" --arg booted "" --arg profile "" --arg switched "" --argjson reboot false)
     if flush; then
       snapshot
     fi
-    body=$(jq -nc --arg host "$host" "${system[@]}" --argjson silentAfter "$silent_after" \
-      '{$host, phase: "heartbeat", $current, $booted, $profile, $reboot, $silentAfter, sendsClosure: true}') || return 0
+    # stalled_after: a copy of report-deployments.nix from before it has none.
+    body=$(jq -nc --arg host "$host" "${system[@]}" --argjson silentAfter "$silent_after" --argjson stalledAfter "${stalled_after:-3}" \
+      '{$host, phase: "heartbeat", $current, $booted, $profile, $switched, $reboot, $silentAfter, $stalledAfter, sendsClosure: true}') || return 0
     code=$(post "$body" "$reply")
     if [[ $code != 2?? ]]; then
       echo "report-deployment: could not report to $url (HTTP $code)" >&2
@@ -239,7 +262,7 @@ report() {
     --arg ref "$ref" --arg generation "$generation" --arg error "$error" --arg log "$log" "${system[@]}" \
     '{$host, $commit, $phase, $status, ref: $ref[:200], generation: $generation[:64],
       error: (if $log == "" then $error[:2000] else $log + "\n\n" + $error[:1000] end),
-      $current, $booted, $profile, $reboot, sendsClosure: true}') || return 0
+      $current, $booted, $profile, $switched, $reboot, sendsClosure: true}') || return 0
   if [[ $mode == eval ]]; then # once per evaluation, delivered or not: a waiting report goes out later
     printf '%s\n' "$generation" >"$state_dir/eval-reported" || true
   fi

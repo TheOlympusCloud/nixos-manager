@@ -14,7 +14,7 @@ import (
 // reportModuleVersion is fleet.deployReport.version of this release's
 // modules/report-deployments.nix; a machine loading a lower one (1: a copy
 // from before versions) sends less than this console reads.
-const reportModuleVersion = 2
+const reportModuleVersion = 3
 
 var reportModuleFiles = []string{"modules/report-deployment.sh", "modules/report-deployments.nix"}
 

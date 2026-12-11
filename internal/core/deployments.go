@@ -70,11 +70,16 @@ type ReportIn struct {
 	Error      string `json:"error"`
 	Generation string `json:"generation"`
 	// What the machine runs (/run/current-system), booted (/run/booted-system)
-	// and boots next (the system profile); older report scripts send none.
+	// and boots next (the profile set last, which the boot loader's default
+	// entry starts); older report scripts send none, and read the system
+	// profile, which comin never sets.
 	Current string `json:"current"`
 	Booted  string `json:"booted"`
 	Profile string `json:"profile"`
 	Reboot  bool   `json:"reboot"` // the running kernel, initrd or kernel modules are not the booted ones
+	// Switched is the system comin last switched to on its main branch (its
+	// profile, system-profiles/comin); older report scripts send none.
+	Switched string `json:"switched"`
 	// SilentAfter is, in a heartbeat, how many hours the machine may go without
 	// reporting before it is flagged (fleet.deployReport.silentAfter); 0 never.
 	SilentAfter int `json:"silentAfter"`
@@ -98,6 +103,8 @@ type SystemState struct {
 	Booted  string    `json:"booted,omitempty"`
 	Profile string    `json:"profile,omitempty"`
 	Reboot  bool      `json:"reboot"`
+	// Switched is what comin last switched to on its main branch.
+	Switched string `json:"switched,omitempty"`
 }
 
 // liveState is what a machine's reports of any kind say about it now.
@@ -334,8 +341,8 @@ func (d *Deployments) Record(in ReportIn, now time.Time) error {
 		return errorf(ErrInvalid, "invalid ref or generation")
 	case len(in.Error) > 8192 || !utf8.ValidString(in.Error):
 		return errorf(ErrInvalid, "error must be UTF-8 text of at most 8 KiB")
-	case !reportPath.MatchString(in.Current) || !reportPath.MatchString(in.Booted) || !reportPath.MatchString(in.Profile):
-		return errorf(ErrInvalid, "current, booted and profile must be store paths")
+	case !reportPath.MatchString(in.Current) || !reportPath.MatchString(in.Booted) || !reportPath.MatchString(in.Profile) || !reportPath.MatchString(in.Switched):
+		return errorf(ErrInvalid, "current, booted, profile and switched must be store paths")
 	case in.SilentAfter < 0 || in.SilentAfter > maxSilentAfter:
 		return errorf(ErrInvalid, "silentAfter must be 0 to %d hours", maxSilentAfter)
 	case in.StalledAfter != nil && (*in.StalledAfter < 0 || *in.StalledAfter > maxSilentAfter):
@@ -355,7 +362,7 @@ func (d *Deployments) Record(in ReportIn, now time.Time) error {
 		l.Beat, l.SilentAfter, l.StalledAfter = at, in.SilentAfter, in.StalledAfter
 	}
 	if in.Current != "" {
-		l.System = &SystemState{At: at, Current: in.Current, Booted: in.Booted, Profile: in.Profile, Reboot: in.Reboot}
+		l.System = &SystemState{At: at, Current: in.Current, Booted: in.Booted, Profile: in.Profile, Reboot: in.Reboot, Switched: in.Switched}
 	}
 	d.live[in.Host] = l
 	if !beat {
