@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, ApiError } from '../lib/api'
+  import { api, ApiError, type BranchDeleted } from '../lib/api'
   import { frame, typed } from '../lib/ascii'
   import { fleet, healthy, targetName } from '../lib/fleet.svelte'
   import { link, machineLink, route } from '../lib/router.svelte'
@@ -125,11 +125,14 @@
     const del = (discard: boolean) => api.deleteBranch(name, deleteOptions.remote, discard)
     try {
       const d = await del(false).catch(async (e) => {
-        if (!(e instanceof ApiError && e.status === 409 && e.message.includes('discard_unmerged'))) throw e
+        const refused = e instanceof ApiError && e.status === 409 ? (e.body as Partial<BranchDeleted> | undefined) : undefined
+        if (!refused?.dropped?.length) throw e
+        const lines = refused.dropped.map((c) => `${c.short} ${c.subject}`)
+        if (refused.more) lines.push(`and ${refused.more} more`)
         const drop = await confirmBox({
           title: `Drop the commits of ${name}?`,
           message: `${name} has commits that no branch the machines deploy has. Deleting it drops them:`,
-          pre: e.message.split('\n').slice(1).join('\n'),
+          pre: lines.join('\n'),
           ok: 'Delete it with them',
           danger: true,
         })

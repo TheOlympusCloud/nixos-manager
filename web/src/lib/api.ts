@@ -36,7 +36,7 @@ export type CheckSummary = {
   download?: string
   unpacked?: string
 }
-/** What deleting a branch dropped: its commits no deploy branch has (the first 20; more counts the rest). */
+/** What deleting a branch dropped: its commits no deploy branch has (the first 20; more counts the rest). A 409 refusing to drop them has the same dropped and more. */
 export type BranchDeleted = { branch: string; commit: string; remote: boolean; dropped: Commit[]; more?: number }
 export type Commit = { sha: string; short: string; author: string; email: string; date: string; subject: string }
 export type CommitDetail = { sha: string; author: string; email: string; date: string; message: string; diff: string }
@@ -305,9 +305,12 @@ export type SearchReply<T> = { state: 'ready'; results: T[] | null } | { state: 
 
 export class ApiError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  /** The error response's JSON, for routes that say more than `error`. */
+  body?: unknown
+  constructor(status: number, message: string, body?: unknown) {
     super(message)
     this.status = status
+    this.body = body
   }
 }
 
@@ -343,7 +346,7 @@ export async function request<T>(method: string, path: string, body?: unknown): 
     throw new ApiError(0, 'Cannot reach the server')
   }
   if (res.status === 401 && path !== '/api/login') unauthorized()
-  if (!res.ok) throw new ApiError(res.status, await errorMessage(res))
+  if (!res.ok) throw new ApiError(res.status, await errorMessage(res.clone()), await res.json().catch(() => undefined))
   if (res.status === 204) return undefined as T
   return (await res.json()) as T
 }

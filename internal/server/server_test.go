@@ -1378,6 +1378,13 @@ func TestCancelAndDeleteBranchOverHTTP(t *testing.T) {
 	if err := e.svc.CreateBranch(ctx, "old", ""); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := e.svc.Write("idea.nix", "{ }\n", ""); err != nil {
+		t.Fatal(err)
+	}
+	e.svc.Stage(ctx, nil)
+	if _, err := e.svc.Commit(ctx, "an idea", true); err != nil {
+		t.Fatal(err)
+	}
 	e.svc.Switch(ctx, "main")
 	e.ready(t, "/api/model", nil) // which branches the machines deploy
 	if code := withToken("edit", "POST", "/api/branches/delete", map[string]any{"name": "old"}); code != 403 {
@@ -1386,8 +1393,15 @@ func TestCancelAndDeleteBranchOverHTTP(t *testing.T) {
 	if code := e.do(t, "POST", "/api/branches/delete", map[string]any{"name": "main"}, nil); code != 409 {
 		t.Fatalf("delete the current branch: %d", code)
 	}
+	var refused struct {
+		Error   string
+		Dropped []core.Commit
+	}
+	if code := e.do(t, "POST", "/api/branches/delete", map[string]any{"name": "old"}, &refused); code != 409 || len(refused.Dropped) != 1 || refused.Dropped[0].Subject != "an idea" || refused.Error == "" {
+		t.Fatalf("delete with a commit of its own: %d %+v", code, refused)
+	}
 	var d core.BranchDeleted
-	if code := e.do(t, "POST", "/api/branches/delete", map[string]any{"name": "old"}, &d); code != 200 || d.Branch != "old" {
+	if code := e.do(t, "POST", "/api/branches/delete", map[string]any{"name": "old", "discardUnmerged": true}, &d); code != 200 || d.Branch != "old" || len(d.Dropped) != 1 {
 		t.Fatalf("delete: %d %+v", code, d)
 	}
 }

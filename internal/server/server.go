@@ -205,12 +205,22 @@ func (s *Server) apiMux() *http.ServeMux {
 	api.HandleFunc("POST /api/branches", post(func(r *http.Request, in struct{ Name, From string }) (any, error) {
 		return nil, s.Svc.CreateBranch(r.Context(), in.Name, in.From)
 	}))
-	api.HandleFunc("POST /api/branches/delete", post(func(r *http.Request, in struct {
-		Name                    string
-		Remote, DiscardUnmerged bool
-	}) (any, error) {
-		return s.Svc.DeleteBranch(r.Context(), in.Name, in.Remote, in.DiscardUnmerged)
-	}))
+	api.HandleFunc("POST /api/branches/delete", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Name                    string
+			Remote, DiscardUnmerged bool
+		}
+		if err := decode(r, &in); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		d, err := s.Svc.DeleteBranch(r.Context(), in.Name, in.Remote, in.DiscardUnmerged)
+		if err != nil && len(d.Dropped) > 0 { // refused for these commits: the UI asks before dropping them
+			respondCode(w, http.StatusConflict, map[string]any{"error": err.Error(), "dropped": d.Dropped, "more": d.More})
+			return
+		}
+		respond(w, d, err)
+	})
 	api.HandleFunc("POST /api/switch", post(func(r *http.Request, in struct{ Name string }) (any, error) {
 		return nil, s.Svc.Switch(r.Context(), in.Name)
 	}))
