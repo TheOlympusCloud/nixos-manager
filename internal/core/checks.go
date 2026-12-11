@@ -179,7 +179,7 @@ func (js *Jobs) buildSystems(ctx context.Context, job *Job, src string, build []
 	cmd.Dir = src
 	out := capped{max: maxOutput}
 	cmd.Stdout, cmd.Stderr = &out, &out
-	if err := cmd.Run(); err != nil {
+	if err := js.runNix(ctx, cmd); err != nil {
 		sum.Failed = names
 		job.Write([]byte(tail(out.buf.String(), 40) + "\n"))
 		if ctx.Err() != nil {

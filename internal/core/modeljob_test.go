@@ -191,6 +191,41 @@ func TestNewerModelSkipsQueuedOlderOnes(t *testing.T) {
 	}
 }
 
+// The last commit's view moves on too: a newer commit's evaluation skips the
+// older one still waiting. So do option values of an older working copy, but
+// not those of other options.
+func TestNewerRequestForTheSameViewSkipsTheQueuedOne(t *testing.T) {
+	ctx := context.Background()
+	s := fleetService(t, "testdata/fleet")
+	t.Setenv("NIXMGR_FAKE_DELAY", "0.2")
+	_, running, _ := s.Jobs.Model(ctx, "working")
+	for running.Info(false).State == "queued" {
+		time.Sleep(5 * time.Millisecond)
+	}
+	commit := func(content string) {
+		write(t, s.Repo, "a.nix", content)
+		ok(t, s.Stage(ctx, nil))
+		must[string](t)(s.Commit(ctx, "a", true))
+	}
+	commit("1\n")
+	_, older, _ := s.Jobs.Model(ctx, "head")
+	_, oldValues, _ := s.Jobs.OptionValues(ctx, []string{"services.openssh.enable"}, nil)
+	_, otherValues, _ := s.Jobs.OptionValues(ctx, []string{"networking.hostName"}, nil)
+	commit("2\n")
+	_, newer, _ := s.Jobs.Model(ctx, "head")
+	_, newValues, _ := s.Jobs.OptionValues(ctx, []string{"services.openssh.enable"}, nil)
+	for _, j := range []*Job{older, oldValues} {
+		if info := wait(t, j); info.State != "failed" || !strings.Contains(info.Output, "changed again") {
+			t.Fatalf("an outdated %s job ran: %+v", info.Kind, info)
+		}
+	}
+	for _, j := range []*Job{newer, otherValues, newValues} {
+		if info := wait(t, j); info.State != "passed" {
+			t.Fatalf("%s job: %+v", info.Kind, info)
+		}
+	}
+}
+
 // History asking for the commit the working copy matches shares its queued job;
 // a later edit must not skip that job, or History shows a failure for the commit.
 func TestEditsDoNotSkipAnEvaluationHistoryWaitsOn(t *testing.T) {

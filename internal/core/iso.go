@@ -201,7 +201,7 @@ func (is *ISOs) run(ctx context.Context, job *Job, iso ISO) (err error) {
 	cmd := is.Jobs.nixCmd(ctx, is.Jobs.nixArgs("build", "-L", "--out-link", result, "--expr", call)...)
 	cmd.Dir = src
 	cmd.Stdout, cmd.Stderr = job, job
-	if err := cmd.Run(); err != nil {
+	if err := is.Jobs.runNix(ctx, cmd); err != nil {
 		if ctx.Err() != nil {
 			return errors.New("stopped: the build ran out of time")
 		}

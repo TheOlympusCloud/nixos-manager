@@ -16,3 +16,13 @@ func fileID(fi fs.FileInfo) (ctime time.Time, ino uint64, ok bool) {
 	}
 	return time.Unix(st.Ctim.Unix()), st.Ino, true
 }
+
+// diskFree is the space left to unprivileged users, and the size, of the file
+// system holding path.
+func diskFree(path string) (free, total uint64, err error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return 0, 0, err
+	}
+	return st.Bavail * uint64(st.Bsize), st.Blocks * uint64(st.Bsize), nil
+}

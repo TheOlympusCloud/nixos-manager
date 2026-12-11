@@ -102,9 +102,15 @@ func (js *Jobs) OptionValues(ctx context.Context, names, hosts []string) ([]Opti
 		delete(js.indexErrs, key) // reported once: asking again retries, in case the cause was passing
 		return nil, nil, err
 	}
+	view := strings.TrimPrefix(key, "values "+tree) // the same options of an older working copy are outdated
 	for _, j := range js.jobs {
 		if j.key == key && !j.finishedState() {
 			return nil, j, nil
+		}
+	}
+	for _, j := range js.jobs {
+		if j.Req.Kind == "values" && j.tree != tree && j.key == "values "+j.tree+view && j.Info(false).State == "queued" {
+			j.skip.Store(true)
 		}
 	}
 	j, err := js.enqueue(JobRequest{Kind: "values", Names: names, Hosts: hosts}, tree, key)

@@ -841,7 +841,7 @@ func respond(w http.ResponseWriter, out any, err error) {
 			core.ErrInvalid: http.StatusBadRequest, core.ErrNothingStaged: http.StatusBadRequest,
 			core.ErrNotFound: http.StatusNotFound, core.ErrExists: http.StatusConflict, core.ErrConflict: http.StatusConflict,
 			core.ErrNotChecked: http.StatusPreconditionFailed, core.ErrSyntax: http.StatusUnprocessableEntity,
-			core.ErrForbidden: http.StatusForbidden,
+			core.ErrForbidden: http.StatusForbidden, core.ErrDiskLow: http.StatusInsufficientStorage,
 		} {
 			if errors.Is(err, kind) {
 				code = c

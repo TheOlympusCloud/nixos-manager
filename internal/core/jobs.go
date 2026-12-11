@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -33,16 +32,22 @@ const (
 // order: checks, which build machines and can take long; the systems deployed
 // machines should run, for Deployments; installer ISOs (iso.go); and everything
 // else (the fleet model, search indexes, option values, lock and update), so
-// the fleet views never wait for the others. It keeps the jobs' output for the UI and
-// MCP, and remembers which staged trees passed a check, in checks.json once
-// PersistChecks has named it.
+// the fleet views never queue behind the others. Their Nix processes that
+// evaluate still take turns, EvalJobs at a time (slot), to bound memory. It
+// keeps the jobs' output for the UI and MCP, and remembers which staged trees
+// passed a check, in checks.json once PersistChecks has named it.
 type Jobs struct {
 	Repo   *Repo
 	Nix    string // nix binary
 	Nixfmt string // nixfmt binary
-	// EvalJobs is how many machines the fleet model evaluates at once. Each is a
-	// whole NixOS evaluation, which can take a gigabyte of memory.
+	// EvalJobs is how many Nix processes that evaluate run at once, in every
+	// lane together (slot). Each machine is a whole NixOS evaluation, which can
+	// take a gigabyte of memory. Set it before the first job.
 	EvalJobs int
+	// DiskPaths are where Nix and this server write: no Nix job is queued while
+	// one has less than MinFree bytes left (roomForNix).
+	DiskPaths []string
+	MinFree   uint64
 	// GCRoots is the folder where a check keeps each machine's last built system
 	// from Nix's garbage collector, so the binary cache can still serve it; ""
 	// keeps none.
@@ -51,6 +56,10 @@ type Jobs struct {
 	// touches without building them (checks.build = false): each machine
 	// builds itself when comin deploys it.
 	EvalOnly bool
+
+	statfs    func(path string) (free, total uint64, err error) // diskFree; tests replace it
+	slotsOnce sync.Once
+	slots     chan struct{} // one per Nix process that may evaluate now
 
 	light    atomic.Bool // light mode (light.go)
 	modePath string      // where SetLight saves it; "" keeps it in memory only
@@ -80,7 +89,7 @@ type Jobs struct {
 }
 
 func newJobs(repo *Repo) *Jobs {
-	j := &Jobs{Repo: repo, Nix: "nix", Nixfmt: "nixfmt", EvalJobs: min(2, runtime.NumCPU()), passed: map[string]CheckPass{}, models: map[string]*Model{}, indexes: map[string]any{}, indexErrs: map[string]error{},
+	j := &Jobs{Repo: repo, Nix: "nix", Nixfmt: "nixfmt", EvalJobs: 1, DiskPaths: []string{"/nix/store"}, MinFree: DefaultMinFree, passed: map[string]CheckPass{}, models: map[string]*Model{}, indexes: map[string]any{}, indexErrs: map[string]error{},
 		queue: make(chan *Job, queueLength), checkQueue: make(chan *Job, queueLength), systemQueue: make(chan *Job, queueLength), isoQueue: make(chan *Job, queueLength), systems: map[string]SystemEval{}}
 	go j.worker(j.queue)
 	go j.worker(j.checkQueue)
@@ -280,6 +289,9 @@ func (js *Jobs) enqueue(req JobRequest, tree, key string) (*Job, error) {
 
 // enqueueDo is enqueue for a job whose work is do; js.mu must be held.
 func (js *Jobs) enqueueDo(req JobRequest, tree, key string, do func(context.Context, *Job) error) (*Job, error) {
+	if err := js.roomForNix(); err != nil {
+		return nil, err
+	}
 	js.nextID++
 	job := newJob(fmt.Sprintf("j%d", js.nextID), req)
 	job.tree, job.key, job.do = tree, key, do
@@ -524,7 +536,11 @@ func (js *Jobs) step(ctx context.Context, job *Job, dir string, args []string) e
 	cmd := js.nixCmd(ctx, args...)
 	cmd.Dir = dir
 	cmd.Stdout, cmd.Stderr = job, job
-	if err := cmd.Run(); err != nil {
+	run := js.runNix
+	if args[2] == "flake" && args[3] != "check" { // lock and update only read flake.nix's inputs: little memory
+		run = func(context.Context, *exec.Cmd) error { return cmd.Run() }
+	}
+	if err := run(ctx, cmd); err != nil {
 		if ctx.Err() != nil {
 			return errors.New("stopped: the job ran out of time")
 		}
@@ -552,6 +568,9 @@ func attrName(n string) string {
 // Targets lists the NixOS, home-manager and nix-darwin configurations of the
 // staged flake.
 func (js *Jobs) Targets(ctx context.Context) ([]Target, error) {
+	if err := js.roomForNix(); err != nil {
+		return nil, err
+	}
 	js.Repo.mu.Lock()
 	tree, err := js.Repo.stagedTree(ctx)
 	js.Repo.mu.Unlock()

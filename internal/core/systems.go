@@ -97,6 +97,11 @@ func systemKey(commit, host string) string { return commit + "/" + host }
 
 // evalSystem prints one store path with nix eval --raw, or says why it cannot.
 func (js *Jobs) evalSystem(ctx context.Context, installable string) (path, failure string) {
+	release, err := js.slot(ctx)
+	if err != nil {
+		return "", fmt.Sprintf("stopped while another Nix evaluation ran: %v", err)
+	}
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	cmd := js.nixCmd(ctx, js.nixArgs("eval", "--raw", installable)...)
