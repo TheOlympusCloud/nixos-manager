@@ -113,7 +113,7 @@ func (js *Jobs) OptionValues(ctx context.Context, names, hosts []string) ([]Opti
 
 func (js *Jobs) runValues(ctx context.Context, job *Job) (err error) {
 	defer func() {
-		if err != nil {
+		if err != nil && !cancelled(ctx) {
 			js.mu.Lock()
 			js.indexErrs[job.key] = err
 			js.keepValues(job.key) // a failure nobody asks about again is forgotten too

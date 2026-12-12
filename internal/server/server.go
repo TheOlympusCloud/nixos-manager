@@ -105,7 +105,7 @@ var tokenRoutes = map[string]auth.Scope{
 	"POST /api/discard": auth.ScopeEdit, "POST /api/commit": auth.ScopeEdit, "POST /api/restore": auth.ScopeEdit,
 	"POST /api/branches": auth.ScopeEdit, "POST /api/switch": auth.ScopeEdit, "POST /api/revert": auth.ScopeEdit,
 	"POST /api/merge": auth.ScopeEdit, "POST /api/pull": auth.ScopeEdit, "POST /api/hosts/{host}/packages": auth.ScopeEdit,
-	"POST /api/hosts/{host}/settings": auth.ScopeEdit, "POST /api/machines": auth.ScopeEdit, "POST /api/jobs": auth.ScopeEdit,
+	"POST /api/hosts/{host}/settings": auth.ScopeEdit, "POST /api/machines": auth.ScopeEdit, "POST /api/jobs": auth.ScopeEdit, "POST /api/jobs/{id}/cancel": auth.ScopeEdit,
 	"POST /api/hosts/{host}/package-overrides": auth.ScopeEdit, "POST /api/hosts/{host}/home": auth.ScopeEdit,
 	"POST /api/hosts/{host}/home-secrets": auth.ScopeEdit, "POST /api/managed-module": auth.ScopeEdit, "POST /api/hosts/{host}/copy": auth.ScopeEdit,
 	"POST /api/report-module":             auth.ScopeEdit,
@@ -116,6 +116,7 @@ var tokenRoutes = map[string]auth.Scope{
 
 	"POST /api/push": auth.ScopeFull, // a push is a deploy
 	"POST /api/try":  auth.ScopeFull, "POST /api/try/end": auth.ScopeFull,
+	"POST /api/branches/delete": auth.ScopeFull, // with remote, it deletes a pushed branch
 	// An update pushes its branch; merging it deploys.
 	"POST /api/updates/run": auth.ScopeFull, "POST /api/updates/merge": auth.ScopeFull,
 	"POST /api/secrets/reveal": auth.ScopeFull, // a value, in plain text
@@ -204,6 +205,22 @@ func (s *Server) apiMux() *http.ServeMux {
 	api.HandleFunc("POST /api/branches", post(func(r *http.Request, in struct{ Name, From string }) (any, error) {
 		return nil, s.Svc.CreateBranch(r.Context(), in.Name, in.From)
 	}))
+	api.HandleFunc("POST /api/branches/delete", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Name                    string
+			Remote, DiscardUnmerged bool
+		}
+		if err := decode(r, &in); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		d, err := s.Svc.DeleteBranch(r.Context(), in.Name, in.Remote, in.DiscardUnmerged)
+		if err != nil && len(d.Dropped) > 0 && !in.DiscardUnmerged { // refused for these commits: the UI asks before dropping them
+			respondCode(w, http.StatusConflict, map[string]any{"error": err.Error(), "dropped": d.Dropped, "more": d.More})
+			return
+		}
+		respond(w, d, err)
+	})
 	api.HandleFunc("POST /api/switch", post(func(r *http.Request, in struct{ Name string }) (any, error) {
 		return nil, s.Svc.Switch(r.Context(), in.Name)
 	}))
@@ -398,6 +415,13 @@ func (s *Server) apiMux() *http.ServeMux {
 		return j.Info(true), nil
 	}))
 	api.HandleFunc("GET /api/jobs/{id}/events", s.jobEvents)
+	api.HandleFunc("POST /api/jobs/{id}/cancel", post(func(r *http.Request, _ struct{}) (any, error) {
+		j, err := s.Svc.Jobs.Cancel(r.PathValue("id"))
+		if err != nil {
+			return nil, err
+		}
+		return j.Info(false), nil
+	}))
 
 	api.HandleFunc("GET /api/tokens", get(func(r *http.Request) (any, error) {
 		return map[string]any{"tokens": s.Auth.Tokens()}, nil

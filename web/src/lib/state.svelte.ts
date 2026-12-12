@@ -348,6 +348,10 @@ export async function refreshJobs() {
     const log = { label: 'Show log', run: () => showJob(j.id, j.kind) }
     const ok = j.state === 'passed'
     const more = ok && j.kind === 'update' ? [{ label: 'See what changed', run: () => go('#/inputs') }, log] : log
+    if (j.state === 'cancelled') {
+      toast(`${jobTitle(j)} cancelled`, 'info', undefined, log, 'job:' + j.id)
+      continue
+    }
     const text = j.commit ? `${jobTitle(j)} ${ok ? 'passed' : 'failed'} its check` : jobDone[j.kind][ok ? 0 : 1]
     toast(text, ok ? 'ok' : 'error', undefined, more, 'job:' + j.id)
   }

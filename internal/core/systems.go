@@ -75,6 +75,9 @@ func (js *Jobs) runSystems(ctx context.Context, job *Job) error {
 		fmt.Fprintf(job, "Evaluating the system of %s at %.7s…\n", h, job.tree)
 		e := SystemEval{At: time.Now()}
 		e.Path, e.Error = js.evalSystem(ctx, ref+"#nixosConfigurations."+attrName(h)+".config.system.build.toplevel.outPath")
+		if cancelled(ctx) { // killed, not a verdict: the next request evaluates it
+			return ctx.Err()
+		}
 		if e.Error != "" {
 			fmt.Fprintf(job, "%s: %s\n", h, e.Error)
 		}

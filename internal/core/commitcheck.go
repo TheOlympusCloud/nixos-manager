@@ -116,7 +116,7 @@ func (js *Jobs) CommitState(ctx context.Context, sha string) (state, job string)
 	}
 	for i := len(js.jobs) - 1; i >= 0; i-- {
 		if j := js.jobs[i]; j.Req.Commit == sha && sha != "" {
-			if s := j.Info(false).State; s != "passed" { // passed, but forgotten since: unchecked
+			if s := j.Info(false).State; s != "passed" && s != "cancelled" { // passed, but forgotten since, or cancelled: unchecked
 				return s, j.ID
 			}
 			break

@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -78,5 +79,51 @@ func TestDependencyTools(t *testing.T) {
 	}
 	if res := call(t, cs, "fleet_dependencies", map[string]any{"name": "GLI"}, &f); res.IsError || f.Total != 1 || f.Rows[0].Name != "glibc" {
 		t.Fatalf("glibc: %s %+v", text(res), f)
+	}
+}
+
+// Three machines with 20 failed reports each, every log 3 KB: deployments stays
+// well under the 20 KB a client may cut a result at, and host picks one.
+func TestDeploymentsFits(t *testing.T) {
+	cs, svc := session(t)
+	d, err := core.OpenDeployments(t.TempDir(), svc.Repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Deploys = d
+	var log strings.Builder
+	for i := range 60 { // 3 KB in 60 lines, as Nix prints a build log
+		fmt.Fprintf(&log, "       > foo-%02d.c:%03d: error: 'bar' is undeclared\n", i, i)
+	}
+	if n := log.Len(); n < 3000 || n > 3100 {
+		t.Fatalf("a log of %d bytes", n)
+	}
+	at := time.Now().Add(-time.Hour)
+	for _, host := range []string{"ares", "athena", "hades"} {
+		for i := range 20 {
+			r := core.ReportIn{Host: host, Commit: fmt.Sprintf("%040x", i), Phase: "build", Status: "failed", Error: fmt.Sprintf("report %d\n%s", i, log.String())}
+			if err := d.Record(r, at.Add(time.Duration(i)*time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	res := call(t, cs, "deployments", nil, nil)
+	if n := len(text(res)); res.IsError || n > 15000 {
+		t.Fatalf("%d bytes: %.300s", n, text(res))
+	}
+	var ov core.DeployOverview
+	call(t, cs, "deployments", map[string]any{"host": "hades", "history": 5}, &ov)
+	if len(ov.Machines) != 1 || ov.Machines[0].Host != "hades" || len(ov.Machines[0].Reports) != 5 {
+		t.Fatalf("hades: %+v", ov.Machines)
+	}
+	m := ov.Machines[0]
+	if f := m.Failure; f == nil || strings.Count(f.Error, "\n") != 39 || !strings.HasPrefix(f.Error, "       > foo-20.c") || !strings.HasSuffix(f.Error, "foo-59.c:059: error: 'bar' is undeclared") {
+		t.Fatalf("failure log: %+v", f)
+	}
+	if e := m.Reports[1].Error; strings.Contains(e, "\n") || !strings.Contains(e, "foo-59") {
+		t.Fatalf("an older report's error: %q", e)
+	}
+	if res := call(t, cs, "deployments", map[string]any{"host": "zeus"}, nil); !res.IsError {
+		t.Fatal("an unknown machine is an error")
 	}
 }

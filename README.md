@@ -185,10 +185,16 @@ An MCP server gives automation the same features.
   `commit`. Commits waiting for a check are kept in
   `$NIXMGR_DATA/pushed-checks.json`, so a restart checks them after all. Only
   the commit a push leaves at the tip of its branch is checked: comin deploys
-  that one, never the commits before it in the same push.
+  that one, never the commits before it in the same push. A job's log has
+  **Cancel** while a check, lock, update or ISO build runs: its Nix processes
+  are killed, and a cancelled check does not count as passed. Asking again for
+  a check of the same staged files (or the same lock or update) while one is
+  queued or running joins that job instead of queuing another.
 - **Git**: stage, commit, branches, push and pull, revert a commit, merge a
-  `testing-<host>` branch, repository and per-file history with diffs and
-  restore. Every commit uses the configured person's name and email.
+  `testing-<host>` branch, delete a branch (the branch menu's **Delete**, here
+  and optionally on the remote; see `delete_branch` under [MCP](#mcp) for what
+  it refuses), repository and per-file history with diffs and restore. Every
+  commit uses the configured person's name and email.
 - **Code**: a Nix editor with `nixd` completion, diagnostics and option docs,
   and `nixfmt`, for the hand-written files.
 - **Command palette** (Ctrl/Cmd+K): jump to any machine, package, service,
@@ -1437,8 +1443,9 @@ tools: `list_files`, `read_file`, `write_file`, `create_folder`, `move_path`,
 `delete_path`, `format_nix`, `status`, `diff`, `stage`, `unstage`, `discard`,
 `commit`, `log`, `show_commit`, `read_file_at`, `restore_file`,
 `list_branches`, `create_branch`, `switch_branch`, `revert_commit`,
-`merge_branch`, `push`, `pull`,
-`list_targets`, `run_check`, `flake_lock`, `flake_update`. Deployments:
+`merge_branch`, `delete_branch`, `push`, `pull`,
+`list_targets`, `run_check`, `flake_lock`, `flake_update`, `get_job`,
+`cancel_job`. Deployments:
 `deployments`, `try_on_machine`, `end_trial`, and what the machines have
 installed: `machine_dependencies`, `fleet_dependencies`. Secrets:
 `list_secrets` (names, keys, and which machines open each file), `set_secret`,
@@ -1449,6 +1456,52 @@ clients cannot override (in [light mode](#light-mode) there are none to
 override). Writes and restores need the `base_hash` from
 `read_file`, so a client never overwrites an edit it has not seen.
 
+### Long jobs and reverse proxies
+
+A reverse proxy (nginx, openresty, Caddy) drops a request that sends nothing
+for a while, 60 s by default in nginx. No MCP tool waits that long: each tool
+that waits for a job takes `wait`, the seconds to wait, at most and by default
+`NIXMGR_MCP_WAIT` (45 s).
+
+- `run_check`, `flake_lock` and `flake_update` answer with the job: its `id`,
+  `kind` and `state`, a check's `summary`, once a lock or update passed the
+  inputs it changed in `flake.lock` (`result.inputs`), and the end of its
+  output (the last 12 000 characters). While the job is still `queued` or
+  `running`, call `get_job` with its `id` (it takes `wait` too) until the state
+  is `passed`, `failed` or `cancelled`.
+- The tools that need the fleet's evaluation, a search index or option values
+  (`fleet_overview`, `fleet_insights`, `host_details`, `model_diff`,
+  `compare_option`, `search_packages`, `search_options`,
+  `update_report_module`, `reencrypt_secrets`, and `set_secret` or
+  `delete_secret` with a `module`) answer `{id, kind, state, next}` while it
+  runs. Poll `get_job`, then call the same tool again with the same arguments:
+  the result is kept, so it answers at once.
+- The same request while its job is queued or running joins that job: a client
+  that retries after a timeout does not queue a second check. This holds for
+  the web API's `POST /api/jobs` too.
+- `cancel_job` (edit and full tokens) stops a queued or running job and kills
+  its Nix processes; the web UI has **Cancel** on a job's log. A cancelled
+  evaluation or index is not kept: the next request starts it again.
+
+Results stay under the 20 KB some clients cut a tool result at:
+`deployments` takes `host` and `history` (reports per machine, default 3; the
+failure keeps the last 40 lines of its log, older reports the last line),
+`model_diff` takes a `host`, `host_details` a `package` filter,
+`log` lists 30 commits unless given a `limit`, `search_options` 20 options,
+`machine_dependencies` 10 entries and `fleet_dependencies` 100 rows, and the
+diffs of `diff` and `show_commit` are cut at 15 000 characters.
+
+`delete_branch` (full tokens; the branch menu's **Delete** in the web UI)
+deletes a local branch, and with `remote` its branch on the remote. It refuses
+the current branch, a branch the machines deploy (`main`, or the main branch
+their comin follows), and a `testing-<host>` branch with a trial on it (end the
+trial first). Until the working copy is evaluated, which branches the machines
+deploy is not known, so it refuses then too: try again once it is. A branch
+with commits that no deploy branch has, here or on the remote, is refused
+unless `discard_unmerged`: the answer lists them, and `commit` is the branch's
+last commit, so `create_branch` with `from` brings it back while git keeps it. A branch squashed into `main` with `merge_branch`
+still has its own commits, so it needs `discard_unmerged` too.
+
 ### Token scopes
 
 Each token gets a scope when it is created, and optionally an expiry date:
@@ -1456,8 +1509,8 @@ Each token gets a scope when it is created, and optionally an expiry date:
 | Scope | What it can do |
 |---|---|
 | Read only | Read files, history, the fleet model, checks, jobs, deployments, the secrets' names and the scheduled update; it may also start a re-evaluation or search-index refresh, which uses CPU but changes nothing |
-| Edit, no push | Also edit files, stage, run checks, commit, branch, revert, merge, pull, lock or update inputs, write secrets, and discard a scheduled update. Fleet code it writes can still copy the data folder, secrets included, into the Nix store: see the pure-mode notes in [Using it](#using-it) |
-| Full | Also push, which deploys, run a scheduled update now (it pushes `flake-update`) and merge one (it deploys), read a secret's value (`POST /api/secrets/reveal`), approve or remove machine keys, which decide who can decrypt, and fetch a machine's SSH host key (`POST /api/hostkey`), which connects from the server to an address |
+| Edit, no push | Also edit files, stage, run checks, cancel jobs, commit, branch, revert, merge, pull, lock or update inputs, write secrets, and discard a scheduled update. Fleet code it writes can still copy the data folder, secrets included, into the Nix store: see the pure-mode notes in [Using it](#using-it) |
+| Full | Also push, which deploys, delete a branch (here or on the remote), run a scheduled update now (it pushes `flake-update`) and merge one (it deploys), read a secret's value (`POST /api/secrets/reveal`), approve or remove machine keys, which decide who can decrypt, and fetch a machine's SSH host key (`POST /api/hostkey`), which connects from the server to an address |
 
 The MCP endpoint offers only the tools of the token's scope. The same token
 works on the HTTP API, on the routes its scope covers:
@@ -1536,6 +1589,7 @@ this release:
 | `NIXMGR_REMOTE` | Remote to clone from and push to |
 | `NIXMGR_LISTEN` | Listen address (default `127.0.0.1:8080`; `0.0.0.0:8080` in the image) |
 | `NIXMGR_TRUSTED_PROXIES` | Reverse proxies besides loopback, as addresses or CIDR ranges, whose `X-Forwarded-For` names the client for the login limits (e.g. the Docker gateway) |
+| `NIXMGR_MCP_WAIT` | Seconds an MCP tool waits for its job, at most, before it answers with the job's state for `get_job` (default 45: under the 60 s after which a reverse proxy commonly drops a request that sends nothing; lower it below your proxy's read timeout) |
 | `NIXMGR_NIX`, `NIXMGR_NIXFMT`, `NIXMGR_NIXD` | Tool commands (default `nix`, `nixfmt`, `nixd`) |
 | `TZ` | Time zone of the update schedule (default the system's; UTC in the Docker image) |
 | `NIXMGR_CHECK_BUILD` | `1`: checks build the machines a change touches on the server (`services.nixos-manager.checks.build = true`). Default `0`: checks evaluate and dry-build them without building them, each machine builds itself when comin deploys, and a start drops the GC roots of the systems earlier checks built |

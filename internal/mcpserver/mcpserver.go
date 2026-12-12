@@ -2,6 +2,7 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -16,10 +17,17 @@ import (
 	"github.com/TheOlympusCloud/nixos-manager/internal/core"
 )
 
-const outputTail = 20000
+// outputTail is how much of a job's output a tool returns: its end, which says
+// what failed. Results stay under the 20 KB some clients cut them at.
+const outputTail = 12000
+
+// DefaultWait is how long a tool waits for its job by default, and at most:
+// under the 60 s after which a reverse proxy commonly drops a quiet request.
+const DefaultWait = 45 * time.Second
 
 const instructions = `This server edits a git-backed Nix flake repository (NixOS, home-manager and other flake outputs).
 Typical flow: list_files / read_file, write_file with the base_hash from read_file, stage, run_check, commit, push.
+Tools that wait for a job (run_check, flake_lock, flake_update, and those that need the fleet's evaluation, a search index or option values) wait at most wait seconds (the server's limit by default). A job still queued or running then comes back as {id, kind, state}: poll get_job with that id (it waits too) until state is passed, failed or cancelled. A tool whose answer has next is then called again with the same arguments: it answers at once with the result or the failure, and after a cancel it starts the job again. A repeated request joins the job already queued or running for it. cancel_job stops a job.
 Commits and pushes are only accepted after run_check passed for exactly that content; it evaluates and dry-builds every machine the change touches (summary.evaluatedOnly) and each machine builds itself when comin deploys, or, when the server sets checks.build = true, builds them here (summary.built). In light mode (a setting in the web UI) neither needs run_check: a commit only needs its changed Nix files to parse, and each machine evaluates and builds what is pushed before it switches, keeps its running system when that fails, and reports the result: watch it with deployments. Never write a secret in a file: set_secret stores it encrypted for the machines (sops-nix).`
 
 type secretIn struct {
@@ -63,9 +71,15 @@ type modulesOut struct {
 
 type jobOut struct {
 	ID      string             `json:"id"`
-	State   string             `json:"state" jsonschema:"queued, running, passed or failed"`
+	Kind    string             `json:"kind" jsonschema:"check, lock, update, model (the fleet's evaluation), packages or options (a search index), values (option values), system, iso or update-branch"`
+	State   string             `json:"state" jsonschema:"queued or running (call get_job with id until it ends), passed, failed or cancelled"`
 	Summary *core.CheckSummary `json:"summary,omitempty" jsonschema:"for a check: the machines it compared, built, only evaluated (evaluatedOnly: checks.build = false) or failed, and what Nix built and downloaded"`
+	Result  *jobResult         `json:"result,omitempty" jsonschema:"what the job produced, once it passed: for flake_lock and flake_update, the inputs it changed in flake.lock"`
 	Output  string             `json:"output" jsonschema:"the end of the command output"`
+}
+
+type jobResult struct {
+	Inputs []core.InputChange `json:"inputs" jsonschema:"each changed input: added, removed or updated, its revisions and dates before and after, and for GitHub the compare URL"`
 }
 
 // toolScope is the token scope each tool needs. A tool missing here needs full.
@@ -89,15 +103,17 @@ var toolScope = map[string]auth.Scope{
 	"copy_to_machines": auth.ScopeEdit,
 	"create_module":    auth.ScopeEdit, "edit_module": auth.ScopeEdit, "delete_module": auth.ScopeEdit,
 	"update_managed_module": auth.ScopeEdit, "update_report_module": auth.ScopeEdit,
+	"get_job": auth.ScopeRead, "cancel_job": auth.ScopeEdit,
 	"flake_lock": auth.ScopeEdit, "flake_update": auth.ScopeEdit, "set_secret": auth.ScopeEdit, "delete_secret": auth.ScopeEdit, "reencrypt_secrets": auth.ScopeEdit,
 
-	"push": auth.ScopeFull, "try_on_machine": auth.ScopeFull, "end_trial": auth.ScopeFull,
+	"push": auth.ScopeFull, "try_on_machine": auth.ScopeFull, "end_trial": auth.ScopeFull, "delete_branch": auth.ScopeFull,
 }
 
 // server is an MCP server with the tools one token scope allows.
 type server struct {
 	*mcp.Server
-	scope auth.Scope
+	scope   auth.Scope
+	maxWait time.Duration
 }
 
 // tool adds a tool when the scope allows it. Every call names the token, from
@@ -125,37 +141,116 @@ var scopeNote = map[auth.Scope]string{
 	auth.ScopeEdit: "\nThis token cannot push: its commits stay on the server until a person or a token with full access pushes them.",
 }
 
-// waitJob waits for a job to finish (or the call to be cancelled) and returns its output tail.
-func waitJob(ctx context.Context, j *core.Job) jobOut {
+type waitIn struct {
+	Wait *int `json:"wait,omitempty" jsonschema:"seconds to wait for the job before answering with its state instead (0: at once); at most, and by default, the server's limit"`
+}
+
+// until is when a call stops waiting for its jobs: after wait seconds, at most maxWait.
+func (s server) until(wait *int) time.Time {
+	d := s.maxWait
+	if wait != nil {
+		d = min(d, time.Duration(max(*wait, 0))*time.Second)
+	}
+	return time.Now().Add(d)
+}
+
+// waitJob waits for a job until the time is up (or the call ends) and returns
+// where it stands, with the end of its output.
+func waitJob(ctx context.Context, j *core.Job, until time.Time) jobOut {
+	t := time.NewTimer(time.Until(until))
+	defer t.Stop()
 	select {
 	case <-j.Done():
+	case <-t.C:
 	case <-ctx.Done():
 	}
 	info := j.Info(true)
 	if len(info.Output) > outputTail {
 		info.Output = "[…]\n" + info.Output[len(info.Output)-outputTail:]
 	}
-	return jobOut{ID: info.ID, State: info.State, Summary: info.Summary, Output: info.Output}
+	out := jobOut{ID: info.ID, Kind: info.Kind, State: info.State, Summary: info.Summary, Output: info.Output}
+	if info.State == "passed" && info.Changes != nil {
+		out.Result = &jobResult{info.Changes}
+	}
+	return out
 }
 
-// ready waits for the job that computes a model or index, then asks again.
-func ready[T any](ctx context.Context, f func() (T, *core.Job, error)) (T, error) {
+// waits ends the description of a tool that answers from a job's result.
+const waits = " Waits at most wait seconds for the job that computes it; past that it answers {id, kind, state, next} instead: call get_job with that id until the job has ended (passed, failed or cancelled), then this tool again with the same arguments."
+
+// jobWaits ends the description of a tool that starts a job.
+const jobWaits = " Waits at most wait seconds for the result; a job still queued or running then comes back with its state: call get_job with its id. Asked again while the same job is queued or running, it answers with that job."
+
+// limit is n, or def when n is not between 1 and most.
+func limit(n, def, most int) int {
+	if n < 1 || n > most {
+		return def
+	}
+	return n
+}
+
+// cutDiff cuts a diff that would not fit in a result, saying what reads the rest.
+func cutDiff(d, rest string) string {
+	if len(d) <= 15000 {
+		return d
+	}
+	return strings.ToValidUTF8(d[:15000], "") + "\n[… the diff is cut here: " + rest + " shows the rest]\n"
+}
+
+// lastLines is the end of s: its last n lines.
+func lastLines(s string, n int) string {
+	s = strings.TrimRight(s, "\n")
+	for i := len(s) - 1; i >= 0; i-- {
+		if s[i] == '\n' {
+			if n--; n == 0 {
+				return s[i+1:]
+			}
+		}
+	}
+	return s
+}
+
+// pending is the answer of a tool whose job did not end in time.
+type pending struct {
+	ID    string `json:"id"`
+	Kind  string `json:"kind"`
+	State string `json:"state"`
+	Next  string `json:"next"`
+}
+
+func later(j *core.Job, tool string) pending {
+	info := j.Info(false)
+	return pending{ID: info.ID, Kind: info.Kind, State: info.State,
+		Next: fmt.Sprintf("call get_job with id %s until the job has ended (passed, failed or cancelled), then call %s again with the same arguments: it answers at once with the result or the failure, and after a cancel it starts the job again", info.ID, tool)}
+}
+
+// ready waits for the jobs that compute a model, an index or option values,
+// asking f again after each, until the time is up. Then tool's answer is the
+// pending job instead: p, or the error, is what tool returns when not nil.
+func ready[T any](ctx context.Context, until time.Time, tool string, f func() (T, *core.Job, error)) (v T, p any, err error) {
+	wctx, cancel := context.WithDeadline(ctx, until)
+	defer cancel()
 	for {
 		v, j, err := f()
 		if err != nil || j == nil {
-			return v, err
+			return v, nil, err
 		}
-		select {
-		case <-j.Done():
-		case <-ctx.Done():
-			return v, ctx.Err()
+		if err := core.Await(wctx, j); err != nil {
+			if wctx.Err() != nil && ctx.Err() == nil { // waited as long as it may
+				return v, later(j, tool), nil
+			}
+			return v, nil, err
 		}
 	}
 }
 
-// New builds the MCP server for a token scope. Every tool calls the shared service.
-func New(svc *core.Service, version string, scope auth.Scope) *mcp.Server {
-	s := server{mcp.NewServer(&mcp.Implementation{Name: "nixos-manager", Version: version}, &mcp.ServerOptions{Instructions: instructions + scopeNote[scope]}), scope}
+// New builds the MCP server for a token scope. Every tool calls the shared
+// service, and waits at most maxWait for a job (DefaultWait when 0).
+func New(svc *core.Service, version string, scope auth.Scope, maxWait time.Duration) *mcp.Server {
+	if maxWait <= 0 {
+		maxWait = DefaultWait
+	}
+	s := server{mcp.NewServer(&mcp.Implementation{Name: "nixos-manager", Version: version}, &mcp.ServerOptions{Instructions: instructions + scopeNote[scope]}), scope, maxWait}
 
 	tool(s, "list_files", "List every file and folder in the working copy.", func(ctx context.Context, _ struct{}) (map[string][]core.Entry, error) {
 		e, err := svc.Tree()
@@ -196,12 +291,12 @@ func New(svc *core.Service, version string, scope auth.Scope) *mcp.Server {
 	tool(s, "status", "Show the branch, ahead/behind counts and changed files (staged and unstaged), and whether the staged changes passed a check.", func(ctx context.Context, _ struct{}) (core.Status, error) {
 		return svc.Status(ctx)
 	})
-	tool(s, "diff", "Show a unified diff of unstaged changes (default) or staged changes, optionally for one path.", func(ctx context.Context, in struct {
+	tool(s, "diff", "Show a unified diff of unstaged changes (default) or staged changes, optionally for one path. A diff longer than 15000 characters is cut: ask for one path.", func(ctx context.Context, in struct {
 		Path   string `json:"path,omitempty"`
 		Staged bool   `json:"staged,omitempty"`
 	}) (map[string]string, error) {
 		d, err := svc.Diff(ctx, in.Path, in.Staged)
-		return map[string]string{"diff": d}, err
+		return map[string]string{"diff": cutDiff(d, "diff with one path")}, err
 	})
 	tool(s, "stage", "Stage changes (all when paths is empty) for the next commit.", func(ctx context.Context, in pathsIn) (done, error) {
 		return done{true}, svc.Stage(ctx, in.Paths)
@@ -224,15 +319,17 @@ func New(svc *core.Service, version string, scope auth.Scope) *mcp.Server {
 	tool(s, "log", "List commits newest first, for the repository or one file (following renames).", func(ctx context.Context, in struct {
 		Path  string `json:"path,omitempty"`
 		Rev   string `json:"rev,omitempty" jsonschema:"branch or commit to start from; default HEAD"`
-		Limit int    `json:"limit,omitempty"`
+		Limit int    `json:"limit,omitempty" jsonschema:"how many (default 30)"`
 	}) (map[string][]core.Commit, error) {
-		c, err := svc.Log(ctx, in.Path, in.Rev, in.Limit)
+		c, err := svc.Log(ctx, in.Path, in.Rev, cmp.Or(in.Limit, 30))
 		return map[string][]core.Commit{"commits": c}, err
 	})
-	tool(s, "show_commit", "Show a commit's message and full diff.", func(ctx context.Context, in struct {
+	tool(s, "show_commit", "Show a commit's message and diff. A diff longer than 15000 characters is cut: read_file_at reads a file at the commit and at its parent (rev^).", func(ctx context.Context, in struct {
 		Rev string `json:"rev"`
 	}) (core.CommitInfo, error) {
-		return svc.CommitInfo(ctx, in.Rev)
+		c, err := svc.CommitInfo(ctx, in.Rev)
+		c.Diff = cutDiff(c.Diff, "read_file_at")
+		return c, err
 	})
 	tool(s, "read_file_at", "Read a file as it was at a commit.", func(ctx context.Context, in struct {
 		Rev  string `json:"rev"`
@@ -261,6 +358,13 @@ func New(svc *core.Service, version string, scope auth.Scope) *mcp.Server {
 		Name string `json:"name"`
 	}) (done, error) {
 		return done{true}, svc.Switch(ctx, in.Name)
+	})
+	tool(s, "delete_branch", "Delete a local branch, and with remote its branch on the remote too. Refused for the current branch, a branch the machines deploy (main, or the main branch their comin follows), and a testing-<host> branch a trial is on (end_trial first); until the working copy is evaluated, which branches the machines deploy is not known, so it is refused then too (try again once fleet_overview answers). Refused for a branch with commits no deploy branch has, here or on the remote, unless discard_unmerged; a branch squashed in with merge_branch has such commits too. dropped lists them (the first 20; more counts the rest), and commit is the branch's last commit: create_branch with from brings it back while git keeps it.", func(ctx context.Context, in struct {
+		Name            string `json:"name"`
+		Remote          bool   `json:"remote,omitempty" jsonschema:"also delete the branch on the remote, when it has one"`
+		DiscardUnmerged bool   `json:"discard_unmerged,omitempty" jsonschema:"delete it even though it has commits no deploy branch has"`
+	}) (core.BranchDeleted, error) {
+		return svc.DeleteBranch(ctx, in.Name, in.Remote, in.DiscardUnmerged)
 	})
 	tool(s, "revert_commit", "Stage the inverse of a commit (nothing is committed): run_check, then commit, like any change. With since, the inverse of every commit after since up to rev, as one change: deployments names them as culprits for a machine whose deployment failed, to bring it back to what it last deployed. Refused if there are local changes, the commits are not on the current branch (pull first), the range has a merge, or it would conflict.", func(ctx context.Context, in struct {
 		Rev   string `json:"rev"`
@@ -296,8 +400,14 @@ func New(svc *core.Service, version string, scope auth.Scope) *mcp.Server {
 		return map[string]string{"output": out}, err
 	})
 
-	working := func(ctx context.Context) (*core.Model, error) {
-		return ready(ctx, func() (*core.Model, *core.Job, error) { return svc.Jobs.Model(ctx, "working") })
+	working := func(ctx context.Context, until time.Time, tool string) (*core.Model, any, error) {
+		return ready(ctx, until, tool, func() (*core.Model, *core.Job, error) { return svc.Jobs.Model(ctx, "working") })
+	}
+	// evaluated waits for the working copy's evaluation that tool needs: an
+	// answer other than nil, nil is the tool's while the evaluation runs.
+	evaluated := func(ctx context.Context, wait *int, tool string) (any, error) {
+		_, p, err := working(ctx, s.until(wait), tool)
+		return p, err
 	}
 	type hostSummary struct {
 		Name        string   `json:"name"`
@@ -309,10 +419,10 @@ func New(svc *core.Service, version string, scope auth.Scope) *mcp.Server {
 		Users       []string `json:"users"`
 		Error       string   `json:"error,omitempty"`
 	}
-	tool(s, "fleet_overview", "Summarise every machine of the flake as Nix evaluates the working copy: system, NixOS release, package count, enabled services/programs, users, evaluation errors, and the flake inputs.", func(ctx context.Context, _ struct{}) (map[string]any, error) {
-		m, err := working(ctx)
-		if err != nil {
-			return nil, err
+	tool(s, "fleet_overview", "Summarise every machine of the flake as Nix evaluates the working copy: system, NixOS release, package count, enabled services/programs, users, evaluation errors, and the flake inputs."+waits, func(ctx context.Context, in waitIn) (any, error) {
+		m, p, err := working(ctx, s.until(in.Wait), "fleet_overview")
+		if p != nil || err != nil {
+			return p, err
 		}
 		hosts := []hostSummary{}
 		for _, h := range m.Hosts {
@@ -331,21 +441,48 @@ func New(svc *core.Service, version string, scope auth.Scope) *mcp.Server {
 		}
 		return out, nil
 	})
-	tool(s, "fleet_insights", "Health and consistency findings for the fleet (evaluation errors, firewall, SSH hardening, garbage collection, outdated flake inputs, packages missing on one machine, failed, lagging or silent deployments, and the deployed branch's last commit when it has not passed a check: fix.check is that commit, for run_check), each with a suggested fix. noSshKey lists machines where no user has an SSH key: do not apply an SSH fix there before adding one, or nobody can log in.", func(ctx context.Context, _ struct{}) (map[string][]core.Insight, error) {
-		m, err := working(ctx)
-		if err != nil {
-			return nil, err
+	tool(s, "fleet_insights", "Health and consistency findings for the fleet (evaluation errors, firewall, SSH hardening, garbage collection, outdated flake inputs, packages missing on one machine, failed, lagging or silent deployments, and the deployed branch's last commit when it has not passed a check: fix.check is that commit, for run_check), each with a suggested fix. noSshKey lists machines where no user has an SSH key: do not apply an SSH fix there before adding one, or nobody can log in."+waits, func(ctx context.Context, in waitIn) (any, error) {
+		m, p, err := working(ctx, s.until(in.Wait), "fleet_insights")
+		if p != nil || err != nil {
+			return p, err
 		}
 		ov, _ := svc.Deploys.Overview(ctx, m, time.Now()) // deployment findings are extra
 		return map[string][]core.Insight{"insights": core.Insights(m, ov.Machines, svc.Remote(ctx), svc.TipCheck(ctx, ov.Branch), time.Now())}, nil
 	})
-	tool(s, "deployments", "What each machine runs, as comin reports it after deploying: the last commit it deployed (or built and found unchanged) and when, a failure (phase eval, build or deploy) with what Nix said and comin's error, and how many commits it is behind the branch its comin follows (the main branch set in services.comin.remotes, or its testing branch, testing-<host> by default, when that is on top). States: current, behind, failed, unknown (its commit is not in this working copy: pull first), never (has not reported a deployment: the token or the url in modules/common.nix is missing, unless lastSeen shows its heartbeats). silent, whatever the state: no report or heartbeat for more than silentAfter hours (0: never flagged; 168 and behind for machines without heartbeats). system is what it last said it runs, boots and boots next, and whether a reboot is pending; expected is what its commit builds, as comin evaluates it, and drift is manual (it runs a system no deployment made: nixos-rebuild by hand or a rollback) or unfinished (a switch that stopped or failed partway). branch is the main branch most machines follow and commits are its newest. Each machine also names its main and testing branch (try_on_machine pushes to the latest). culprits, for a machine whose deployment failed on its main branch, are the commits since the last one it deployed, newest first: revert_commit with rev the newest culprit and since the machine's commit stages their inverse, which rolls it back. A push is a deploy: call this after pushing to watch the machines catch up.", func(ctx context.Context, _ struct{}) (core.DeployOverview, error) {
+	tool(s, "deployments", "What each machine runs, as comin reports it after deploying: the last commit it deployed (or built and found unchanged) and when, a failure (phase eval, build or deploy) with what Nix said and comin's error, and how many commits it is behind the branch its comin follows (the main branch set in services.comin.remotes, or its testing branch, testing-<host> by default, when that is on top). States: current, behind, failed, unknown (its commit is not in this working copy: pull first), never (has not reported a deployment: the token or the url in modules/common.nix is missing, unless lastSeen shows its heartbeats). silent, whatever the state: no report or heartbeat for more than silentAfter hours (0: never flagged; 168 and behind for machines without heartbeats). system is what it last said it runs, boots and boots next, and whether a reboot is pending; expected is what its commit builds, as comin evaluates it, and drift is manual (it runs a system no deployment made: nixos-rebuild by hand or a rollback) or unfinished (a switch that stopped or failed partway). branch is the main branch most machines follow and commits are its newest. Each machine also names its main and testing branch (try_on_machine pushes to the latest). culprits, for a machine whose deployment failed on its main branch, are the commits since the last one it deployed, newest first: revert_commit with rev the newest culprit and since the machine's commit stages their inverse, which rolls it back. A push is a deploy: call this after pushing to watch the machines catch up. reports are each machine's last history reports, newest first; failure keeps the last 40 lines of what Nix and comin said, and an older report's error only its last line.", func(ctx context.Context, in struct {
+		Host    string `json:"host,omitempty" jsonschema:"only this machine"`
+		History int    `json:"history,omitempty" jsonschema:"how many of each machine's last reports to list (default 3, at most 20)"`
+	}) (core.DeployOverview, error) {
 		m, _, _ := svc.Jobs.Model(ctx, "working") // the machines and their comin branches, when an evaluation is at hand
-		return svc.Deploys.Overview(ctx, m, time.Now())
+		ov, err := svc.Deploys.Overview(ctx, m, time.Now())
+		if err != nil {
+			return ov, err
+		}
+		if in.Host != "" {
+			ov.Machines = slices.DeleteFunc(ov.Machines, func(d core.MachineDeployment) bool { return d.Host != in.Host })
+			if len(ov.Machines) == 0 {
+				return ov, &core.Error{Kind: core.ErrNotFound, Msg: "no machine named " + in.Host + " in the flake or the reports"}
+			}
+		}
+		history := limit(in.History, 3, 20)
+		for i := range ov.Machines {
+			d := &ov.Machines[i]
+			if d.Failure != nil { // first: it points at its report
+				f := *d.Failure
+				f.Error = lastLines(f.Error, 40)
+				d.Failure = &f
+			}
+			d.Reports = d.Reports[:min(len(d.Reports), history)]
+			for j := range d.Reports {
+				d.Reports[j].Error = lastLines(d.Reports[j].Error, 1)
+			}
+		}
+		return ov, nil
 	})
-	tool(s, "machine_dependencies", "What one machine has installed, as it reported it: the closure of the system it runs, every store path with its version and size and what it references (needs the report module from the starter fleet that sends closures). Without name: the state and totals. state is ready, none (the machine does not report), shared (it reports with the shared fleet token, which cannot send closures: give it its own), old (its report module sends no closures: copy report-deployment.sh and report-deployments.nix from the starter fleet), waiting (asked; it arrives with its next report, within 15 minutes), refused or error (message says why). current is what it runs now; system, what the closure is of. With name: up to 25 entries whose name contains it, exact names first, each with uses and usedBy (at most 100 each) and why, a shortest chain from the system to it; more counts the matches left out.", func(ctx context.Context, in struct {
-		Host string `json:"host"`
-		Name string `json:"name,omitempty"`
+	tool(s, "machine_dependencies", "What one machine has installed, as it reported it: the closure of the system it runs, every store path with its version and size and what it references (needs the report module from the starter fleet that sends closures). Without name: the state and totals. state is ready, none (the machine does not report), shared (it reports with the shared fleet token, which cannot send closures: give it its own), old (its report module sends no closures: copy report-deployment.sh and report-deployments.nix from the starter fleet), waiting (asked; it arrives with its next report, within 15 minutes), refused or error (message says why). current is what it runs now; system, what the closure is of. With name: up to limit entries whose name contains it, exact names first, each with uses and usedBy (at most 100 each) and why, a shortest chain from the system to it; more counts the matches left out.", func(ctx context.Context, in struct {
+		Host  string `json:"host"`
+		Name  string `json:"name,omitempty"`
+		Limit int    `json:"limit,omitempty" jsonschema:"how many entries (default 10, at most 25)"`
 	}) (map[string]any, error) {
 		md, err := svc.Deploys.MachineDependencies(in.Host)
 		if err != nil {
@@ -353,13 +490,14 @@ func New(svc *core.Service, version string, scope auth.Scope) *mcp.Server {
 		}
 		out := map[string]any{"host": md.Host, "state": md.State, "message": md.Message, "system": md.System, "current": md.Current, "at": md.At, "size": md.Size, "count": len(md.Nodes)}
 		if in.Name != "" {
-			out["matches"], out["more"] = md.Lookup(in.Name, 25)
+			out["matches"], out["more"] = md.Lookup(in.Name, limit(in.Limit, 10, 25))
 		}
 		return out, nil
 	})
-	tool(s, "fleet_dependencies", "Which dependencies are installed on which machines, from the closures the machines report (see machine_dependencies): one row per name with a version (store paths without one, like unit files, are left out), with each machine's versions in hosts order (empty: not there). differs: the machines that have it disagree on its versions. Filter by a part of the name, and with differs only those rows. At most 300 rows; total counts every row that matched.", func(ctx context.Context, in struct {
+	tool(s, "fleet_dependencies", "Which dependencies are installed on which machines, from the closures the machines report (see machine_dependencies): one row per name with a version (store paths without one, like unit files, are left out), with each machine's versions in hosts order (empty: not there). differs: the machines that have it disagree on its versions. Filter by a part of the name, and with differs only those rows. At most limit rows; total counts every row that matched.", func(ctx context.Context, in struct {
 		Name    string `json:"name,omitempty"`
 		Differs bool   `json:"differs,omitempty"`
+		Limit   int    `json:"limit,omitempty" jsonschema:"how many rows (default 100, at most 300)"`
 	}) (map[string]any, error) {
 		m, _, _ := svc.Jobs.Model(ctx, "working") // the fleet's machines, when an evaluation is at hand
 		f := svc.Deploys.FleetDependencies(m)
@@ -367,63 +505,86 @@ func New(svc *core.Service, version string, scope auth.Scope) *mcp.Server {
 		rows := slices.DeleteFunc(f.Rows, func(r core.DepRow) bool {
 			return in.Differs && !r.Differs || !strings.Contains(strings.ToLower(r.Name), q)
 		})
-		return map[string]any{"hosts": f.Hosts, "rows": rows[:min(len(rows), 300)], "total": len(rows)}, nil
+		return map[string]any{"hosts": f.Hosts, "rows": rows[:min(len(rows), limit(in.Limit, 100, 300))], "total": len(rows)}, nil
 	})
-	tool(s, "compare_option", "The effective value of NixOS options on every machine (or the given ones, where home:<name> is a standalone home and its home-manager options), with the files that set each value. Names are full option names such as services.openssh.settings.PermitRootLogin; quote segments containing dots.", func(ctx context.Context, in struct {
+	tool(s, "compare_option", "The effective value of NixOS options on every machine (or the given ones, where home:<name> is a standalone home and its home-manager options), with the files that set each value. Names are full option names such as services.openssh.settings.PermitRootLogin; quote segments containing dots."+waits, func(ctx context.Context, in struct {
 		Names []string `json:"names"`
 		Hosts []string `json:"hosts,omitempty"`
-	}) (map[string][]core.OptionValues, error) {
-		res, err := ready(ctx, func() ([]core.OptionValues, *core.Job, error) { return svc.Jobs.OptionValues(ctx, in.Names, in.Hosts) })
-		return map[string][]core.OptionValues{"values": res}, err
+		waitIn
+	}) (any, error) {
+		res, p, err := ready(ctx, s.until(in.Wait), "compare_option", func() ([]core.OptionValues, *core.Job, error) { return svc.Jobs.OptionValues(ctx, in.Names, in.Hosts) })
+		if p != nil || err != nil {
+			return p, err
+		}
+		return map[string][]core.OptionValues{"values": res}, nil
 	})
 	tool(s, "create_machine", "Add a machine: hosts/<name>/ with default.nix for its platform (and, for a machine installed by hand, its boot loader), hardware-configuration.nix (the pasted nixos-generate-config output, or a placeholder; none for a Proxmox LXC) and a managed.json preset for the role, with the first user when given (the server role allows SSH keys only, so give it a key). With a disk layout, also disk-config.nix for disko, and nixos-anywhere writes the hardware file when a person installs the machine from its page (this tool installs nothing). Says whether the flake picks it up by itself or which line to add, and the disko input when flake.nix lacks it.", func(ctx context.Context, in core.MachineSpec) (core.MachineCreated, error) {
 		return svc.CreateMachine(in)
 	})
-	tool(s, "host_details", "Everything the fleet model knows about one machine: packages with the files that add them, enabled features, users and home-manager, ports, file systems, files, and whether it has a managed.json.", func(ctx context.Context, in struct {
-		Host string `json:"host"`
-	}) (core.Host, error) {
-		m, err := working(ctx)
-		if err != nil {
-			return core.Host{}, err
+	tool(s, "host_details", "Everything the fleet model knows about one machine: packages with the files that add them, enabled features, users and home-manager, ports, file systems, files, and whether it has a managed.json. With package, only the packages (and removed packages) whose name contains it."+waits, func(ctx context.Context, in struct {
+		Host    string `json:"host"`
+		Package string `json:"package,omitempty" jsonschema:"list only the packages whose name contains this"`
+		waitIn
+	}) (any, error) {
+		m, p, err := working(ctx, s.until(in.Wait), "host_details")
+		if p != nil || err != nil {
+			return p, err
 		}
 		for _, h := range m.Hosts {
 			if h.Name == in.Host {
+				other := func(p core.Package) bool { return !strings.Contains(p.Name, in.Package) }
+				h.Packages, h.RemovedPackages = slices.DeleteFunc(slices.Clone(h.Packages), other), slices.DeleteFunc(slices.Clone(h.RemovedPackages), other)
 				return h, nil
 			}
 		}
-		return core.Host{}, &core.Error{Kind: core.ErrNotFound, Msg: "no machine named " + in.Host}
+		return nil, &core.Error{Kind: core.ErrNotFound, Msg: "no machine named " + in.Host}
 	})
-	tool(s, "model_diff", "What the uncommitted changes do to each machine, compared with the last commit: packages, services/programs, users and ports added or removed, package and kernel versions. status is changed whenever the machine's system derivation changes; changed with none of those lists means another setting (a sysctl, a file outside /etc...). reboot: the kernel, its modules, the initrd or the kernel parameters change, which only a reboot applies. units: what switching does to each changed systemd unit if it runs (restart, reload, stop, keep: it runs the old version until restarted), or start for a new unit, started if a running target wants it. etc: the /etc files added, removed or changed. closure, only when this server has built both systems (a check builds them only when the server sets checks.build = true): every dependency whose version or size changes (delta in bytes) and the closure size before and after.", func(ctx context.Context, _ struct{}) (map[string]any, error) {
-		head, err := ready(ctx, func() (*core.Model, *core.Job, error) { return svc.Jobs.Model(ctx, "head") })
-		if err != nil {
-			return nil, err
+	tool(s, "model_diff", "What the uncommitted changes do to each machine, compared with the last commit: packages, services/programs, users and ports added or removed, package and kernel versions. status is changed whenever the machine's system derivation changes; changed with none of those lists means another setting (a sysctl, a file outside /etc...). reboot: the kernel, its modules, the initrd or the kernel parameters change, which only a reboot applies. units: what switching does to each changed systemd unit if it runs (restart, reload, stop, keep: it runs the old version until restarted), or start for a new unit, started if a running target wants it. etc: the /etc files added, removed or changed. closure, only when this server has built both systems (a check builds them only when the server sets checks.build = true): every dependency whose version or size changes (delta in bytes) and the closure size before and after. After a nixpkgs update, ask for one host at a time."+waits, func(ctx context.Context, in struct {
+		Host string `json:"host,omitempty" jsonschema:"only this machine"`
+		waitIn
+	}) (any, error) {
+		until := s.until(in.Wait)
+		head, p, err := ready(ctx, until, "model_diff", func() (*core.Model, *core.Job, error) { return svc.Jobs.Model(ctx, "head") })
+		if p != nil || err != nil {
+			return p, err
 		}
-		work, err := working(ctx)
-		if err != nil {
-			return nil, err
+		work, p, err := working(ctx, until, "model_diff")
+		if p != nil || err != nil {
+			return p, err
 		}
 		hosts := core.DiffModels(head, work)
+		if in.Host != "" {
+			hosts = slices.DeleteFunc(hosts, func(d core.HostDiff) bool { return d.Host != in.Host })
+		}
 		svc.Jobs.AddClosures(ctx, head, work, hosts)
 		return map[string]any{"hosts": hosts}, nil
 	})
-	tool(s, "search_packages", "Search the nixpkgs the flake locks. The first search builds the index, which can take minutes.", func(ctx context.Context, in struct {
+	tool(s, "search_packages", "Search the nixpkgs the flake locks. The first search builds the index, which can take minutes."+waits, func(ctx context.Context, in struct {
 		Query string `json:"query"`
 		Limit int    `json:"limit,omitempty"`
-	}) (map[string][]core.PackageResult, error) {
-		res, err := ready(ctx, func() ([]core.PackageResult, *core.Job, error) {
+		waitIn
+	}) (any, error) {
+		res, p, err := ready(ctx, s.until(in.Wait), "search_packages", func() ([]core.PackageResult, *core.Job, error) {
 			return svc.Jobs.SearchPackages(ctx, in.Query, in.Limit)
 		})
-		return map[string][]core.PackageResult{"results": res}, err
+		if p != nil || err != nil {
+			return p, err
+		}
+		return map[string][]core.PackageResult{"results": res}, nil
 	})
-	tool(s, "search_options", "Search the documented NixOS options of a machine (name, type, description, default, example), or with host home:<name> the home-manager options of a standalone home (homeConfigurations.<name>). A prefix such as services.openssh lists that module's options, enable first.", func(ctx context.Context, in struct {
+	tool(s, "search_options", "Search the documented NixOS options of a machine (name, type, description, default, example), or with host home:<name> the home-manager options of a standalone home (homeConfigurations.<name>). A prefix such as services.openssh lists that module's options, enable first."+waits, func(ctx context.Context, in struct {
 		Host  string `json:"host" jsonschema:"machine name (nixosConfigurations attribute), or home:<name> for a standalone home"`
 		Query string `json:"query"`
-		Limit int    `json:"limit,omitempty"`
-	}) (map[string][]core.OptionDoc, error) {
-		res, err := ready(ctx, func() ([]core.OptionDoc, *core.Job, error) {
-			return svc.Jobs.SearchOptions(ctx, in.Host, in.Query, in.Limit)
+		Limit int    `json:"limit,omitempty" jsonschema:"how many (default 20, at most 200)"`
+		waitIn
+	}) (any, error) {
+		res, p, err := ready(ctx, s.until(in.Wait), "search_options", func() ([]core.OptionDoc, *core.Job, error) {
+			return svc.Jobs.SearchOptions(ctx, in.Host, in.Query, cmp.Or(in.Limit, 20))
 		})
-		return map[string][]core.OptionDoc{"results": res}, err
+		if p != nil || err != nil {
+			return p, err
+		}
+		return map[string][]core.OptionDoc{"results": res}, nil
 	})
 
 	type hostPackages struct {
@@ -515,9 +676,13 @@ func New(svc *core.Service, version string, scope auth.Scope) *mcp.Server {
 		h, err := svc.UpdateManagedModule(in.BaseHash, in.Home)
 		return map[string]string{"hash": h}, err
 	})
-	tool(s, "update_report_module", "Set up deployment reports on every machine comin deploys: write this server's report module (modules/report-deployment.sh and modules/report-deployments.nix), which tells deployments what each machine runs and why a deployment failed; have every machine that does not load it load it, from a new custom.nix next to its managed.json; and give every machine that loads it without an address the one most of the fleet reports to (else url) as fleet.deployReport.url in its managed.json. fleet_insights' report-module-old, report-module-missing and report-no-url name the machines that need it. byHand lists machines it could not set up without editing a file of yours (a custom.nix of their own, no managed.nix that loads one, or a managed.json elsewhere than hosts/<name>/): add an import of modules/report-deployments.nix, or the address, by hand. notEvaluated did not evaluate. Refused when the repository's module is newer than this server's. Waits for the working copy's evaluation. Then run_check (unless in light mode), commit and push.", func(ctx context.Context, in struct {
+	tool(s, "update_report_module", "Set up deployment reports on every machine comin deploys: write this server's report module (modules/report-deployment.sh and modules/report-deployments.nix), which tells deployments what each machine runs and why a deployment failed; have every machine that does not load it load it, from a new custom.nix next to its managed.json; and give every machine that loads it without an address the one most of the fleet reports to (else url) as fleet.deployReport.url in its managed.json. fleet_insights' report-module-old, report-module-missing and report-no-url name the machines that need it. byHand lists machines it could not set up without editing a file of yours (a custom.nix of their own, no managed.nix that loads one, or a managed.json elsewhere than hosts/<name>/): add an import of modules/report-deployments.nix, or the address, by hand. notEvaluated did not evaluate. Refused when the repository's module is newer than this server's. Then run_check (unless in light mode), commit and push."+waits, func(ctx context.Context, in struct {
 		URL string `json:"url,omitempty" jsonschema:"the address the machines reach this server at (e.g. http://nixos-manager.home.lan:8080), used when no machine reports yet"`
-	}) (core.ReportModuleUpdate, error) {
+		waitIn
+	}) (any, error) {
+		if p, err := evaluated(ctx, in.Wait, "update_report_module"); p != nil || err != nil {
+			return p, err
+		}
 		return svc.UpdateReportModule(ctx, in.URL)
 	})
 	tool(s, "set_option", "Set a NixOS option on a machine through its managed.json, e.g. path [\"services\",\"openssh\",\"enable\"] with value true. Use search_options to find options and their types. A fleet module is turned on with path [\"fleet\",\"modules\",\"<name>\",\"enable\"] and value true, and its options set per machine at [\"fleet\",\"modules\",\"<name>\",\"<option>\"]; with host module:<name>, the path is a setting of the module itself, where a string \"@option:<option>@\" stands for that option's value on each machine.", func(ctx context.Context, in struct {
@@ -553,6 +718,13 @@ func New(svc *core.Service, version string, scope auth.Scope) *mcp.Server {
 	})
 
 	if svc.Secrets != nil {
+		// A fleet module's secrets go to the machines its evaluation turns it on.
+		moduleEvaluated := func(ctx context.Context, in secretIn, wait *int, tool string) (any, error) {
+			if in.Module == "" || svc.Secrets.ModulesOn == nil {
+				return nil, nil
+			}
+			return evaluated(ctx, wait, tool)
+		}
 		tool(s, "list_secrets", "The fleet's secrets, kept with sops-nix: this server's age key, each machine's approved key (from its SSH host key; a machine without one gets no secrets; a person approves keys in Settings → Secrets, and proposed lists keys in secrets/hosts/ waiting for that), and the names in secrets/common.json (every machine with a key), secrets/hosts/<machine>.json and secrets/modules/<module>.json (the machines that turn that fleet module on), never a value. Each file has machines, the approved machines that can open it; a module's file also has enabledOn, the approved machines that turn the module on, and unknown, those that did not evaluate and keep what they had (both null while the working copy is evaluated, or when it does not evaluate). stale: re-encrypting is needed (reencrypt_secrets), e.g. after a machine turned a module on or off.", func(ctx context.Context, in struct {
 			Module string `json:"module,omitempty" jsonschema:"only this fleet module's file"`
 		}) (core.SecretsStatus, error) {
@@ -562,24 +734,39 @@ func New(svc *core.Service, version string, scope auth.Scope) *mcp.Server {
 			}
 			return st, err
 		})
-		tool(s, "set_secret", "Add or replace a secret, encrypted before it is written: for every machine with a key (no host or module), one machine (host), or the machines that turn a fleet module on (module: secrets/modules/<module>.json, after the working copy's evaluation, refused while it does not evaluate; a name belongs to one module, and a machine's own value, then a module's, wins over common.json's). It is a change in the working copy, like any other: run_check, commit and push deploy it. Values are never shown back over MCP.", func(ctx context.Context, in struct {
+		tool(s, "set_secret", "Add or replace a secret, encrypted before it is written: for every machine with a key (no host or module), one machine (host), or the machines that turn a fleet module on (module: secrets/modules/<module>.json, after the working copy's evaluation, refused while it does not evaluate; a name belongs to one module, and a machine's own value, then a module's, wins over common.json's). It is a change in the working copy, like any other: run_check, commit and push deploy it. Values are never shown back over MCP. With module, it waits at most wait seconds for the evaluation, as tools that answer {id, kind, state, next} do.", func(ctx context.Context, in struct {
 			secretIn
 			Value string `json:"value" jsonschema:"the value, text up to 64 KiB"`
-		}) (done, error) {
+			waitIn
+		}) (any, error) {
 			host, err := in.target()
-			if err == nil {
-				err = svc.Secrets.Set(ctx, host, in.Name, in.Value)
+			if err != nil {
+				return nil, err
 			}
-			return done{true}, err
+			if p, err := moduleEvaluated(ctx, in.secretIn, in.Wait, "set_secret"); p != nil || err != nil {
+				return p, err
+			}
+			return done{true}, svc.Secrets.Set(ctx, host, in.Name, in.Value)
 		})
-		tool(s, "delete_secret", "Remove a secret (for every machine with no host or module, from one machine's file, or from a fleet module's).", func(ctx context.Context, in secretIn) (done, error) {
+		tool(s, "delete_secret", "Remove a secret (for every machine with no host or module, from one machine's file, or from a fleet module's, which waits for the evaluation like set_secret).", func(ctx context.Context, in struct {
+			secretIn
+			waitIn
+		}) (any, error) {
 			host, err := in.target()
-			if err == nil {
-				err = svc.Secrets.Delete(ctx, host, in.Name)
+			if err != nil {
+				return nil, err
 			}
-			return done{true}, err
+			if p, err := moduleEvaluated(ctx, in.secretIn, in.Wait, "delete_secret"); p != nil || err != nil {
+				return p, err
+			}
+			return done{true}, svc.Secrets.Delete(ctx, host, in.Name)
 		})
-		tool(s, "reencrypt_secrets", "Encrypt every secrets file again for exactly the keys it should have, and write .sops.yaml: after list_secrets says stale, e.g. once a machine turned a fleet module on (set_option fleet.modules.<name>.enable) and the working copy was evaluated. Waits for that evaluation. Then run_check, commit and push.", func(ctx context.Context, _ struct{}) (done, error) {
+		tool(s, "reencrypt_secrets", "Encrypt every secrets file again for exactly the keys it should have, and write .sops.yaml: after list_secrets says stale, e.g. once a machine turned a fleet module on (set_option fleet.modules.<name>.enable) and the working copy was evaluated. Then run_check, commit and push."+waits, func(ctx context.Context, in waitIn) (any, error) {
+			if svc.Secrets.ModulesOn != nil {
+				if p, err := evaluated(ctx, in.Wait, "reencrypt_secrets"); p != nil || err != nil {
+					return p, err
+				}
+			}
 			return done{true}, svc.Secrets.Reencrypt(ctx)
 		})
 	}
@@ -588,31 +775,53 @@ func New(svc *core.Service, version string, scope auth.Scope) *mcp.Server {
 		t, err := svc.Jobs.Targets(ctx)
 		return map[string][]core.Target{"targets": t}, err
 	})
-	tool(s, "run_check", "Validate the staged changes: nix flake check, then a dry build of every machine whose system they change compared with the newest pushed commit that passed a check (every machine when none has), then a dry build of each extra target. The changed machines are listed in summary.evaluatedOnly: each builds itself when comin deploys, and a wrong fixed-output hash only fails there. When the server sets checks.build = true, nix flake check also builds the flake's checks, and the changed machines get a real build instead and are listed in summary.built. Commit and push need it to pass, except in light mode, where it is optional. With commit, check that commit instead, compared with the newest commit before it that passed a check (for a commit pushed without one). Waits for the result.", func(ctx context.Context, in struct {
+	tool(s, "run_check", "Validate the staged changes: nix flake check, then a dry build of every machine whose system they change compared with the newest pushed commit that passed a check (every machine when none has), then a dry build of each extra target. The changed machines are listed in summary.evaluatedOnly: each builds itself when comin deploys, and a wrong fixed-output hash only fails there. When the server sets checks.build = true, nix flake check also builds the flake's checks, and the changed machines get a real build instead and are listed in summary.built. Commit and push need it to pass, except in light mode, where it is optional. With commit, check that commit instead, compared with the newest commit before it that passed a check (for a commit pushed without one)."+jobWaits, func(ctx context.Context, in struct {
 		Targets []string `json:"targets,omitempty" jsonschema:"extra attributes from list_targets to dry-build (evaluate only); the changed machines are always dry-built, or built with checks.build = true"`
 		Commit  string   `json:"commit,omitempty" jsonschema:"a full commit SHA to check instead of the staged changes; takes no targets"`
+		waitIn
 	}) (jobOut, error) {
 		j, err := svc.Jobs.Submit(ctx, core.JobRequest{Kind: "check", Targets: in.Targets, Commit: in.Commit})
 		if err != nil {
 			return jobOut{}, err
 		}
-		return waitJob(ctx, j), nil
+		return waitJob(ctx, j, s.until(in.Wait)), nil
 	})
-	tool(s, "flake_lock", "Run nix flake lock in the working copy (after adding an input). Waits for the result.", func(ctx context.Context, _ struct{}) (jobOut, error) {
+	tool(s, "flake_lock", "Run nix flake lock in the working copy (after adding an input); result.inputs lists what it changed in flake.lock."+jobWaits, func(ctx context.Context, in waitIn) (jobOut, error) {
 		j, err := svc.Jobs.Submit(ctx, core.JobRequest{Kind: "lock"})
 		if err != nil {
 			return jobOut{}, err
 		}
-		return waitJob(ctx, j), nil
+		return waitJob(ctx, j, s.until(in.Wait)), nil
 	})
-	tool(s, "flake_update", "Run nix flake update for the given inputs (all when empty) in the working copy. Waits for the result.", func(ctx context.Context, in struct {
+	tool(s, "flake_update", "Run nix flake update for the given inputs (all when empty) in the working copy; result.inputs lists what it changed in flake.lock."+jobWaits, func(ctx context.Context, in struct {
 		Inputs []string `json:"inputs,omitempty"`
+		waitIn
 	}) (jobOut, error) {
 		j, err := svc.Jobs.Submit(ctx, core.JobRequest{Kind: "update", Inputs: in.Inputs})
 		if err != nil {
 			return jobOut{}, err
 		}
-		return waitJob(ctx, j), nil
+		return waitJob(ctx, j, s.until(in.Wait)), nil
+	})
+	tool(s, "get_job", "Where a job stands: its state (queued, running, passed, failed or cancelled), a check's summary, what a lock or update changed (result.inputs), and the end of its output. Waits at most wait seconds for a queued or running job to end. Once the job has ended, call again a tool that answered {id, kind, state, next}: it answers at once. The server keeps its last jobs, none from before a restart.", func(ctx context.Context, in struct {
+		ID string `json:"id"`
+		waitIn
+	}) (jobOut, error) {
+		j, err := svc.Jobs.Lookup(in.ID)
+		if err != nil {
+			return jobOut{}, err
+		}
+		return waitJob(ctx, j, s.until(in.Wait)), nil
+	})
+	tool(s, "cancel_job", "Stop a queued or running job (run_check, flake_lock, flake_update, an evaluation, a search index, option values, an installer ISO): its Nix processes are killed, and it ends cancelled. A cancelled check does not count as passed; a cancelled evaluation or index is not kept, so the next request starts it again. Waits at most wait seconds for it to end.", func(ctx context.Context, in struct {
+		ID string `json:"id"`
+		waitIn
+	}) (jobOut, error) {
+		j, err := svc.Jobs.Cancel(in.ID)
+		if err != nil {
+			return jobOut{}, err
+		}
+		return waitJob(ctx, j, s.until(in.Wait)), nil
 	})
 	return s.Server
 }
@@ -621,10 +830,10 @@ func New(svc *core.Service, version string, scope auth.Scope) *mcp.Server {
 // token's scope. Callers must check the token first (mcpauth.RequireBearerToken);
 // DNS-rebinding protection is off because a reverse proxy (e.g. tailscale
 // serve) forwards from localhost and the bearer token already blocks browsers.
-func Handler(svc *core.Service, version string) http.Handler {
+func Handler(svc *core.Service, version string, maxWait time.Duration) http.Handler {
 	servers := map[string]*mcp.Server{}
 	for _, sc := range []auth.Scope{auth.ScopeRead, auth.ScopeEdit, auth.ScopeFull} {
-		servers[string(sc)] = New(svc, version, sc)
+		servers[string(sc)] = New(svc, version, sc, maxWait)
 	}
 	return mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		if ti := mcpauth.TokenInfoFromContext(r.Context()); ti != nil && len(ti.Scopes) == 1 {

@@ -48,7 +48,9 @@ export async function searchIndexed<T>(fn: () => Promise<SearchReply<T>>, onJob:
     const r = await fn()
     if (r.state === 'ready') return r.results ?? []
     onJob(r.job)
-    if ((await waitJob(r.job)) === 'failed') throw new Error('Building the search index failed; the log above says why.')
+    const state = await waitJob(r.job)
+    if (state === 'failed') throw new Error('Building the search index failed; the log above says why.')
+    if (state === 'cancelled') throw new Error('Building the search index was cancelled.')
   }
   return null
 }
@@ -457,6 +459,7 @@ export function optionValues(names: string[], hosts: string[] = [], onJob?: (job
         onJob?.(r.job)
         const state = await waitJob(r.job)
         if (state === 'failed') throw new Error((await jobProblem(r.job)) || 'Nix could not compute the values.')
+        if (state === 'cancelled') throw new Error('Computing the values was cancelled.')
         if (!state) await new Promise((r) => setTimeout(r, 1500)) // lost the stream: do not spin
       }
       throw new Error('The values are still being computed; try again in a moment.')

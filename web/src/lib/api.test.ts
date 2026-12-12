@@ -80,6 +80,11 @@ describe('request', () => {
     await expect(api.saveFile('a.nix', 'x', 'h')).rejects.toMatchObject({ status: 409, message: 'file changed on disk' })
   })
 
+  it('keeps the rest of a JSON error, such as the commits a branch delete would drop', async () => {
+    mockFetch(409, '{"error":"old has commits","dropped":[{"short":"abc1234","subject":"an idea"}]}')
+    await expect(api.deleteBranch('old', false, false)).rejects.toMatchObject({ status: 409, message: 'old has commits', body: { dropped: [{ short: 'abc1234', subject: 'an idea' }] } })
+  })
+
   it('turns network failures into an ApiError', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))))
     await expect(api.status()).rejects.toMatchObject({ status: 0, message: 'Cannot reach the server' })

@@ -103,7 +103,7 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	exe, _ := os.Executable()
-	s := &Server{Svc: svc, Auth: a, MCP: mcpserver.Handler(svc, "test"), Nixd: []string{exe},
+	s := &Server{Svc: svc, Auth: a, MCP: mcpserver.Handler(svc, "test", 0), Nixd: []string{exe},
 		UI: fstest.MapFS{"index.html": {Data: []byte("<!doctype html>app")}, "assets/app.js": {Data: []byte("js")}}}
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
@@ -1323,4 +1323,85 @@ func TestJobEventsStreamInvalidUTF8(t *testing.T) {
 		}
 	}
 	t.Fatalf("no output while the job ran: %v", sc.Err())
+}
+
+// The same check asked twice joins the queued job; cancel needs an edit
+// token, deleting a branch a full one.
+func TestCancelAndDeleteBranchOverHTTP(t *testing.T) {
+	e := newEnv(t)
+	e.login(t)
+	ctx := context.Background()
+	nix := filepath.Join(t.TempDir(), "nix")
+	os.WriteFile(nix, []byte("#!/bin/sh\ncase \"$*\" in *\" hash path \"*) echo sha256-fake; exit ;; esac\ncase \"$*\" in *\"eval --json\"*) echo '{\"nixos\":[],\"home\":[],\"darwin\":[]}'; exit ;; esac\ncase \"$*\" in *\"flake check\"*) sleep 60 ;; esac\n"), 0o755)
+	e.svc.Jobs.Nix = nix
+	if _, err := e.svc.Write("flake.nix", "{ }\n", ""); err != nil {
+		t.Fatal(err)
+	}
+	e.svc.Stage(ctx, nil)
+	var a, b struct{ ID string }
+	e.do(t, "POST", "/api/jobs", map[string]any{"kind": "check"}, &a)
+	e.do(t, "POST", "/api/jobs", map[string]any{"kind": "check"}, &b)
+	if a.ID == "" || a.ID != b.ID {
+		t.Fatalf("two checks of the same tree: %q and %q", a.ID, b.ID)
+	}
+
+	withToken := func(scope, method, path string, body any) int {
+		var tok struct{ Token string }
+		e.do(t, "POST", "/api/tokens", map[string]string{"name": scope, "scope": scope}, &tok)
+		buf, _ := json.Marshal(body)
+		req, _ := http.NewRequest(method, e.srv.URL+path, strings.NewReader(string(buf)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+tok.Token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := withToken("read", "POST", "/api/jobs/"+a.ID+"/cancel", struct{}{}); code != 403 {
+		t.Fatalf("cancel with a read token: %d", code)
+	}
+	var info core.JobInfo
+	if code := e.do(t, "POST", "/api/jobs/"+a.ID+"/cancel", struct{}{}, &info); code != 200 {
+		t.Fatalf("cancel: %d", code)
+	}
+	j, _ := e.svc.Jobs.Get(a.ID)
+	<-j.Done()
+	if st := j.Info(false).State; st != "cancelled" {
+		t.Fatalf("after cancel: %s", st)
+	}
+
+	if _, err := e.svc.Commit(ctx, "first", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.CreateBranch(ctx, "old", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Write("idea.nix", "{ }\n", ""); err != nil {
+		t.Fatal(err)
+	}
+	e.svc.Stage(ctx, nil)
+	if _, err := e.svc.Commit(ctx, "an idea", true); err != nil {
+		t.Fatal(err)
+	}
+	e.svc.Switch(ctx, "main")
+	e.ready(t, "/api/model", nil) // which branches the machines deploy
+	if code := withToken("edit", "POST", "/api/branches/delete", map[string]any{"name": "old"}); code != 403 {
+		t.Fatalf("delete with an edit token: %d", code)
+	}
+	if code := e.do(t, "POST", "/api/branches/delete", map[string]any{"name": "main"}, nil); code != 409 {
+		t.Fatalf("delete the current branch: %d", code)
+	}
+	var refused struct {
+		Error   string
+		Dropped []core.Commit
+	}
+	if code := e.do(t, "POST", "/api/branches/delete", map[string]any{"name": "old"}, &refused); code != 409 || len(refused.Dropped) != 1 || refused.Dropped[0].Subject != "an idea" || refused.Error == "" {
+		t.Fatalf("delete with a commit of its own: %d %+v", code, refused)
+	}
+	var d core.BranchDeleted
+	if code := e.do(t, "POST", "/api/branches/delete", map[string]any{"name": "old", "discardUnmerged": true}, &d); code != 200 || d.Branch != "old" || len(d.Dropped) != 1 {
+		t.Fatalf("delete: %d %+v", code, d)
+	}
 }

@@ -15,10 +15,11 @@ describe('installer ISOs', () => {
     expect(isoBuilding([iso('running')])).toBe(true)
   })
   it('names every state with a glyph and a word', () => {
-    expect((['queued', 'running', 'failed', 'ready'] as const).map((s) => isoState(iso(s)))).toEqual([
+    expect((['queued', 'running', 'failed', 'cancelled', 'ready'] as const).map((s) => isoState(iso(s)))).toEqual([
       { dot: 'busy', text: 'Waiting' },
       { dot: 'busy', text: 'Building' },
       { dot: 'err', text: 'Failed' },
+      { dot: 'err', text: 'Cancelled' },
       { dot: 'ok', text: 'Ready' },
     ])
   })

@@ -288,7 +288,7 @@ func (js *Jobs) runIndex(ctx context.Context, job *Job) (err error) {
 		older := func(k string) bool { return k != job.key && strings.HasPrefix(k, family) }
 		maps.DeleteFunc(js.indexes, func(k string, _ any) bool { return older(k) })
 		maps.DeleteFunc(js.indexErrs, func(k string, _ error) bool { return older(k) })
-		if err != nil {
+		if err != nil && !cancelled(ctx) { // a cancelled build is not remembered: asking again starts it again
 			js.indexErrs[job.key] = fmt.Errorf("building the %s index failed: %w", job.Req.Kind, err)
 		}
 		js.mu.Unlock()

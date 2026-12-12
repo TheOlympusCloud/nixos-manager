@@ -37,10 +37,15 @@ func session(t *testing.T) (*mcp.ClientSession, *core.Service) {
 	// Evaluations answer a flake without machines, so a check builds nothing; the rest echoes.
 	os.WriteFile(nix, []byte("#!/bin/sh\ncase \"$*\" in *\" hash path \"*) echo sha256-fake; exit ;; esac\ncase \"$*\" in *\"eval --json\"*) echo '{\"nixos\":[],\"home\":[],\"darwin\":[]}'; exit ;; esac\necho \"nix $*\"\n"), 0o755)
 	svc.Jobs.Nix = nix
+	return connect(t, svc, auth.ScopeFull), svc
+}
 
+// connect is a client session with the tools of scope.
+func connect(t *testing.T, svc *core.Service, scope auth.Scope) *mcp.ClientSession {
+	t.Helper()
 	ctx := context.Background()
 	ct, st := mcp.NewInMemoryTransports()
-	if _, err := New(svc, "test", auth.ScopeFull).Connect(ctx, st, nil); err != nil {
+	if _, err := New(svc, "test", scope, 0).Connect(ctx, st, nil); err != nil {
 		t.Fatal(err)
 	}
 	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(ctx, ct, nil)
@@ -48,7 +53,7 @@ func session(t *testing.T) (*mcp.ClientSession, *core.Service) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cs.Close() })
-	return cs, svc
+	return cs
 }
 
 // call runs a tool and decodes its structured result into out (if not nil).

@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { api } from '../lib/api'
+  import { api, ApiError, type BranchDeleted } from '../lib/api'
   import { frame, typed } from '../lib/ascii'
   import { fleet, healthy, targetName } from '../lib/fleet.svelte'
   import { link, machineLink, route } from '../lib/router.svelte'
   import { mergeBranch, noRemote, pullOrPush, repo } from '../lib/repo.svelte'
   import { app, fileTabs, logout, refresh, syncOpenTabs } from '../lib/state.svelte'
-  import { report, toast } from '../lib/ui.svelte'
+  import { confirmBox, report, toast } from '../lib/ui.svelte'
+  import DeleteBranchOptions, { deleteOptions } from './DeleteBranchOptions.svelte'
   import Icon from './Icon.svelte'
 
   let menu = $state<'' | 'branch' | 'user'>('')
@@ -115,6 +116,36 @@
     }
   }
 
+  async function remove(name: string) {
+    menu = ''
+    deleteOptions.remote = false
+    const ok = await confirmBox({ title: `Delete ${name}`, message: `The branch ${name} goes from this console.`, body: DeleteBranchOptions, ok: 'Delete', danger: true })
+    if (!ok) return
+    repo.busy = 'branch'
+    const del = (discard: boolean) => api.deleteBranch(name, deleteOptions.remote, discard)
+    try {
+      const d = await del(false).catch(async (e) => {
+        const refused = e instanceof ApiError && e.status === 409 ? (e.body as Partial<BranchDeleted> | undefined) : undefined
+        if (!refused?.dropped?.length) throw e
+        const lines = refused.dropped.map((c) => `${c.short} ${c.subject}`)
+        if (refused.more) lines.push(`and ${refused.more} more`)
+        const drop = await confirmBox({
+          title: `Drop the commits of ${name}?`,
+          message: `${name} has commits that no branch the machines deploy has. Deleting it drops them:`,
+          pre: lines.join('\n'),
+          ok: 'Delete it with them',
+          danger: true,
+        })
+        return drop ? del(true) : null
+      })
+      if (d) toast(`Deleted ${name}${d.remote ? ', here and on the remote' : ''}`, 'ok')
+    } catch (e) {
+      report(e, `Cannot delete ${name}`)
+    } finally {
+      repo.busy = ''
+    }
+  }
+
   function merge(b: string) {
     menu = ''
     mergeBranch(b, current)
@@ -181,6 +212,7 @@
                   <button class="merge" role="menuitem" disabled={!!busy} title="Stage everything {b} changes on {current}, as one change to review and commit" onclick={() => merge(b)}>
                     Merge into {current}
                   </button>
+                  <button class="merge" role="menuitem" disabled={!!busy} title="Delete {b}" aria-label="Delete {b}" onclick={() => remove(b)}>Delete</button>
                 {/if}
               </li>
             {/each}

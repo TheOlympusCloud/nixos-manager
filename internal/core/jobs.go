@@ -125,10 +125,12 @@ type Job struct {
 	skip     atomic.Bool // set while queued when the result would be outdated
 	keep     atomic.Bool // a request for a commit waits on it too: never skipped
 	state    string
+	stop     context.CancelCauseFunc // ends a running job's context (Cancel)
 	started  time.Time
 	finished time.Time
 	summary  *CheckSummary                     // a check's, once it ran
 	result   []byte                            // an update-branch job's new flake.lock
+	changes  []InputChange                     // what a lock or update changed in flake.lock
 	do       func(context.Context, *Job) error // an iso job's work
 	out      []byte
 	changed  chan struct{} // closed and replaced on every write
@@ -138,7 +140,7 @@ type Job struct {
 type JobInfo struct {
 	ID       string        `json:"id"`
 	Kind     string        `json:"kind"`
-	State    string        `json:"state"` // queued, running, passed, failed
+	State    string        `json:"state"` // queued, running, passed, failed, cancelled
 	Targets  []string      `json:"targets"`
 	Inputs   []string      `json:"inputs,omitempty"`
 	Host     string        `json:"host,omitempty"` // an options index's or an installer ISO's machine
@@ -148,7 +150,9 @@ type JobInfo struct {
 	Started  time.Time     `json:"started,omitzero"`
 	Finished time.Time     `json:"finished,omitzero"`
 	Summary  *CheckSummary `json:"summary,omitempty"`
-	Output   string        `json:"output,omitempty"`
+	// Changes are the flake inputs a lock or update changed, once it ran.
+	Changes []InputChange `json:"changes,omitempty"`
+	Output  string        `json:"output,omitempty"`
 }
 
 func newJob(id string, req JobRequest) *Job {
@@ -180,8 +184,11 @@ func (j *Job) Read(offset int) ([]byte, bool, <-chan struct{}) {
 	if offset < len(j.out) {
 		chunk = bytes.Clone(j.out[offset:])
 	}
-	return chunk, j.state == "passed" || j.state == "failed", j.changed
+	return chunk, ended(j.state), j.changed
 }
+
+// ended says whether a job in this state has finished.
+func ended(state string) bool { return state == "passed" || state == "failed" || state == "cancelled" }
 
 // Result is the new flake.lock of an update-branch job that passed.
 func (j *Job) Result() []byte {
@@ -197,7 +204,7 @@ func (j *Job) Info(withOutput bool) JobInfo {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	info := JobInfo{ID: j.ID, Kind: j.Req.Kind, State: j.state, Targets: j.Req.Targets, Inputs: j.Req.Inputs, Host: j.Req.Host, Tree: j.tree, Commit: j.Req.Commit, Branch: j.Req.Branch,
-		Started: j.started, Finished: j.finished, Summary: j.summary}
+		Started: j.started, Finished: j.finished, Summary: j.summary, Changes: j.changes}
 	if info.Targets == nil {
 		info.Targets = []string{}
 	}
@@ -207,17 +214,75 @@ func (j *Job) Info(withOutput bool) JobInfo {
 	return info
 }
 
-func (j *Job) finish(passed bool) {
+// finish sets the job's final state and tells its readers.
+func (j *Job) finish(state string) {
 	j.mu.Lock()
-	j.state = "failed"
-	if passed {
-		j.state = "passed"
-	}
-	j.finished = time.Now()
+	defer j.mu.Unlock()
+	j.end(state)
+}
+
+// end is finish with j.mu held.
+func (j *Job) end(state string) {
+	j.state, j.finished = state, time.Now()
 	close(j.changed)
 	j.changed = make(chan struct{})
-	j.mu.Unlock()
 	close(j.done)
+}
+
+// errCancelled is the cause of a cancelled job's context.
+var errCancelled = errors.New("stopped: cancelled")
+
+// cancelled says whether ctx is a job's that Cancel stopped.
+func cancelled(ctx context.Context) bool { return errors.Is(context.Cause(ctx), errCancelled) }
+
+// stopped is why a job whose context ended stopped: cancelled, or out of time.
+func stopped(ctx context.Context, what string) error {
+	if cancelled(ctx) {
+		return errCancelled
+	}
+	return fmt.Errorf("stopped: the %s ran out of time", what)
+}
+
+// Await waits for a job a request needs, until ctx ends; a cancelled job is an error.
+func Await(ctx context.Context, j *Job) error {
+	select {
+	case <-j.Done():
+		if j.Info(false).State == "cancelled" {
+			return errorf(ErrConflict, "job %s was cancelled", j.ID)
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Lookup is Get with the error to show when there is no such job.
+func (js *Jobs) Lookup(id string) (*Job, error) {
+	if j, ok := js.Get(id); ok {
+		return j, nil
+	}
+	return nil, errorf(ErrNotFound, "no job %s: the server keeps the last %d jobs, and none from before a restart", id, keepJobs)
+}
+
+// Cancel stops a queued or running job: a queued one ends at once, a running
+// one when its Nix processes, killed with their process group, have exited.
+func (js *Jobs) Cancel(id string) (*Job, error) {
+	j, err := js.Lookup(id)
+	if err != nil {
+		return nil, err
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	switch j.state {
+	case "queued":
+		j.out = append(j.out, "Cancelled before it started.\n"...)
+		j.end("cancelled")
+	case "running":
+		j.stop(errCancelled)
+	default:
+		return nil, errorf(ErrConflict, "job %s already finished: %s", id, j.state)
+	}
+	return j, nil
 }
 
 var inputName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_'-]*$`)
@@ -270,7 +335,18 @@ func (js *Jobs) Submit(ctx context.Context, req JobRequest) (*Job, error) {
 	}
 	js.mu.Lock()
 	defer js.mu.Unlock()
+	// A retry of the same request (a client whose call timed out) gets the job already waiting or running.
+	for _, j := range js.jobs {
+		if j.Req.Kind == req.Kind && j.Req.Commit == "" && j.tree == tree && j.Req.Base == req.Base && sameSet(j.Req.Targets, req.Targets) && sameSet(j.Req.Inputs, req.Inputs) && !j.finishedState() {
+			return j, nil
+		}
+	}
 	return js.enqueue(req, tree, "")
+}
+
+// sameSet says whether a and b hold the same strings, in any order.
+func sameSet(a, b []string) bool {
+	return slices.Equal(slices.Compact(slices.Sorted(slices.Values(a))), slices.Compact(slices.Sorted(slices.Values(b))))
 }
 
 // enqueue queues a job in its lane; js.mu must be held.
@@ -399,15 +475,26 @@ func (js *Jobs) pass(p CheckPass) []CheckPass {
 
 func (js *Jobs) worker(lane <-chan *Job) {
 	for job := range lane {
-		if job.skip.Load() {
-			fmt.Fprintln(job, "Skipped: the files changed again before this evaluation started.")
-			job.finish(false)
+		job.mu.Lock()
+		switch {
+		case job.state != "queued": // cancelled while it waited
+			job.mu.Unlock()
+			continue
+		case job.skip.Load():
+			job.out = append(job.out, "Skipped: the files changed again before this evaluation started.\n"...)
+			job.end("failed")
+			job.mu.Unlock()
 			continue
 		}
-		job.mu.Lock()
-		job.state, job.started = "running", time.Now()
+		ctx, stop := context.WithCancelCause(context.Background())
+		job.state, job.started, job.stop = "running", time.Now(), stop
 		job.mu.Unlock()
-		err := js.run(job)
+		err := js.run(ctx, job)
+		halted := err != nil && cancelled(ctx)
+		stop(nil)
+		if halted {
+			err = errCancelled // whatever the killed command said
+		}
 		if err != nil {
 			fmt.Fprintf(job, "\n%v\n", err)
 		}
@@ -423,7 +510,14 @@ func (js *Jobs) worker(lane <-chan *Job) {
 				}
 			}
 		}
-		job.finish(err == nil)
+		state := "failed"
+		switch {
+		case err == nil:
+			state = "passed"
+		case halted:
+			state = "cancelled"
+		}
+		job.finish(state)
 	}
 }
 
@@ -440,7 +534,7 @@ func (js *Jobs) nixCmd(ctx context.Context, args ...string) *exec.Cmd {
 	return cmd
 }
 
-func (js *Jobs) run(job *Job) error {
+func (js *Jobs) run(ctx context.Context, job *Job) error {
 	timeout := jobTimeout
 	switch job.Req.Kind {
 	case "check":
@@ -448,7 +542,7 @@ func (js *Jobs) run(job *Job) error {
 	case "iso":
 		timeout = isoTimeout
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	switch job.Req.Kind {
 	case "iso":
@@ -485,6 +579,7 @@ func (js *Jobs) run(job *Job) error {
 		}
 		defer cleanup()
 		dir = src
+		old, _ := os.ReadFile(filepath.Join(src, "flake.lock")) // none before the first lock
 		if job.Req.Kind == "lock" {
 			steps = append(steps, js.nixArgs("flake", "lock", "path:"+src))
 		} else {
@@ -494,6 +589,12 @@ func (js *Jobs) run(job *Job) error {
 			lock, err := os.ReadFile(filepath.Join(src, "flake.lock"))
 			if err != nil {
 				return fmt.Errorf("nix wrote no flake.lock: %v", err)
+			}
+			if now, err := parseInputs(lock); err == nil {
+				before, _ := parseInputs(old) // none, or unreadable: every input counts as added
+				job.mu.Lock()
+				job.changes = DiffInputs(before, now)
+				job.mu.Unlock()
 			}
 			if job.Req.Kind == "update-branch" {
 				job.mu.Lock()
@@ -526,7 +627,7 @@ func (js *Jobs) step(ctx context.Context, job *Job, dir string, args []string) e
 	cmd.Stdout, cmd.Stderr = job, job
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
-			return errors.New("stopped: the job ran out of time")
+			return stopped(ctx, "job")
 		}
 		return fmt.Errorf("failed: %v", err)
 	}

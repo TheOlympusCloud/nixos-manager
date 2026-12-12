@@ -146,10 +146,8 @@ func (js *Jobs) workingModel(ctx context.Context) (*Model, error) {
 		if err != nil || m != nil {
 			return m, err
 		}
-		select {
-		case <-j.Done():
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		if err := Await(ctx, j); err != nil {
+			return nil, err
 		}
 	}
 	return nil, errorf(ErrConflict, "the working copy kept changing while it was evaluated: try again")
