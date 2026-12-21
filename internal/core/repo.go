@@ -1230,6 +1230,25 @@ func (r *Repo) Seed(fsys fs.FS) (bool, error) {
 	return err == nil, err
 }
 
+// arrived is when ref got its last commit: its reflog's newest entry (a
+// fetch, a push, a commit here), else when that commit was made; zero when
+// ref is unknown. ref is a full ref chosen by the caller, never user input.
+func (r *Repo) arrived(ctx context.Context, ref string) time.Time {
+	var sec int64
+	out, err := r.git(ctx, "log", "-g", "-1", "--date=unix", "--format=%gd", "--end-of-options", ref, "--")
+	if _, at, ok := strings.Cut(strings.TrimSpace(out), "@{"); err == nil && ok {
+		if _, err := fmt.Sscanf(at, "%d}", &sec); err == nil {
+			return time.Unix(sec, 0).UTC()
+		}
+	}
+	if out, err = r.git(ctx, "log", "-1", "--format=%ct", "--end-of-options", ref, "--"); err == nil {
+		if _, err := fmt.Sscan(out, &sec); err == nil {
+			return time.Unix(sec, 0).UTC()
+		}
+	}
+	return time.Time{}
+}
+
 // CommitsBetween counts the commits that to has and from lacks (from..to) and
 // says since when ref, whose tip is to, has held one of them. Its reflog has
 // when each tip arrived (a fetch, a push, a commit here), so a commit made

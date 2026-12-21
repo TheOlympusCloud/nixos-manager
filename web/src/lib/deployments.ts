@@ -1,5 +1,5 @@
 // Deployments as comin reports them: wording, the rollout picture and the setup commands.
-import type { Commit, DeployOverview, DeployState, MachineDeployment, ReportModuleUpdate } from './api'
+import type { Commit, DeployOverview, DeployReport, DeployState, MachineDeployment, ReportModuleUpdate } from './api'
 import { ago } from './util'
 
 export const short = (sha?: string) => (sha ?? '').slice(0, 7)
@@ -10,6 +10,7 @@ export const failedStep = (phase?: string) => (phase === 'eval' ? 'Evaluation' :
 export const stateTone: Record<DeployState, 'ok' | 'warn' | 'err' | 'off'> = {
   current: 'ok',
   behind: 'warn',
+  stalled: 'warn',
   failed: 'err',
   unknown: 'off',
   never: 'off',
@@ -19,14 +20,14 @@ export const stateTone: Record<DeployState, 'ok' | 'warn' | 'err' | 'off'> = {
 export function tileOf(m: MachineDeployment): 'current' | 'behind' | 'failed' | 'silent' {
   if (m.state === 'failed') return 'failed'
   if (m.silent || m.state === 'unknown' || m.state === 'never') return 'silent'
-  return m.state
+  return m.state === 'stalled' ? 'behind' : m.state
 }
 
 /** Failures first, then the machines that went quiet, then those that need a look, then the rest. */
 export function sortRank(m: MachineDeployment): number {
   if (m.state === 'failed') return 0
   if (m.silent) return 1
-  return { behind: 2, unknown: 3, never: 4, current: 5 }[m.state]
+  return { stalled: 2, behind: 3, unknown: 4, never: 5, current: 6 }[m.state]
 }
 
 /** Why a silent machine is flagged, for titles and the machine page. */
@@ -41,6 +42,8 @@ export function stateLabel(m: MachineDeployment): string {
       return 'Up to date'
     case 'behind':
       return `Pending, ${m.behind} behind`
+    case 'stalled':
+      return `Stalled, ${m.behind} behind`
     case 'failed':
       return m.failure?.phase === 'eval' ? 'Evaluation failed' : m.failure?.phase === 'build' ? 'Build failed' : 'Deploy failed'
     case 'unknown':
@@ -58,6 +61,8 @@ export function stateDetail(m: MachineDeployment): string {
       return `Runs the last commit of ${m.branch}.`
     case 'behind':
       return `${c(m.behind)} behind ${m.branch}; comin should pick ${m.behind === 1 ? 'it' : 'them'} up within minutes, or once the machine is back on, and builds before it switches.`
+    case 'stalled':
+      return `Sends heartbeats, but has reported nothing about ${short(m.target)}, the last commit of ${m.branch}, for over ${m.stalledAfter} hours: comin may have dropped it. Restart comin there (systemctl restart comin), or push a new commit.`
     case 'failed':
       return `comin could not ${failVerb(m.failure?.phase)} ${short(m.failure?.commit)}.`
     case 'unknown':
@@ -132,6 +137,14 @@ export function reportUpdateText(u: ReportModuleUpdate): string {
   ]
     .filter(Boolean)
     .join(' ')
+}
+
+/** What one report says, for a machine's recent reports. */
+export function reportText(r: DeployReport): string {
+  if (r.status === 'superseded') return `${r.phase === 'build' ? 'build' : 'deploy'} cancelled for a newer commit`
+  if (r.phase === 'eval') return 'evaluation failed'
+  if (r.phase === 'build') return `build ${r.status}`
+  return r.status === 'done' ? 'deployed' : 'deploy failed'
 }
 
 /** The first lines of an error, for cards and table cells. */

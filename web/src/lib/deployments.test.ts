@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { Commit, DeployOverview, MachineDeployment } from './api'
-import { driftDetail, excerpt, failedStep, forgetQuestion, reportUpdateText, installCommand, onSharedToken, localOnly, pollInterval, progress, rollbackOf, rollingOut, rollout, silenceDetail, sortRank, stateDetail, stateLabel, tileOf, trialOf, tryTargets, urlLine } from './deployments'
+import { driftDetail, excerpt, failedStep, forgetQuestion, reportText, reportUpdateText, installCommand, onSharedToken, localOnly, pollInterval, progress, rollbackOf, rollingOut, rollout, silenceDetail, sortRank, stateDetail, stateLabel, stateTone, tileOf, trialOf, tryTargets, urlLine } from './deployments'
 
 const commit = (sha: string, subject = sha): Commit => ({ sha, short: sha.slice(0, 7), author: 'Pablo', email: 'p@x', date: '2026-11-19T10:00:00Z', subject })
-const m = (host: string, extra: Partial<MachineDeployment> = {}): MachineDeployment => ({ host, state: 'current', branch: 'main', main: 'main', testing: `testing-${host}`, behind: 0, reports: [], silent: false, silentAfter: 2, heartbeats: true, ...extra })
+const m = (host: string, extra: Partial<MachineDeployment> = {}): MachineDeployment => ({ host, state: 'current', branch: 'main', main: 'main', testing: `testing-${host}`, behind: 0, reports: [], silent: false, silentAfter: 2, stalledAfter: 3, heartbeats: true, ...extra })
 const now = Date.parse('2026-11-19T12:00:00Z')
 const ov: DeployOverview = {
   reporting: true,
@@ -58,6 +58,24 @@ describe('deployments', () => {
     const evalFailed = m('pi', { state: 'failed', failure: { at: '', commit: 'c4c4c4c4', phase: 'eval', status: 'failed' } })
     expect([stateLabel(evalFailed), stateDetail(evalFailed), failedStep(evalFailed.failure?.phase)]).toEqual(['Evaluation failed', 'comin could not evaluate c4c4c4c.', 'Evaluation'])
     expect([failedStep('build'), failedStep('deploy')]).toEqual(['Build', 'Switch'])
+  })
+
+  it('words a stalled machine and a superseded report', () => {
+    const stalled = m('ares', { state: 'stalled', commit: 'c0c0c0c0', target: 'e806fd3e', behind: 2, stalledAfter: 3 })
+    expect([stateLabel(stalled), tileOf(stalled), stateTone[stalled.state]]).toEqual(['Stalled, 2 behind', 'behind', 'warn'])
+    expect(stateDetail(stalled)).toBe(
+      'Sends heartbeats, but has reported nothing about e806fd3, the last commit of main, for over 3 hours: comin may have dropped it. Restart comin there (systemctl restart comin), or push a new commit.',
+    )
+    expect(sortRank(stalled)).toBeLessThan(sortRank(m('nas', { state: 'behind' })))
+    const at = ''
+    expect([
+      reportText({ at, commit: 'a', phase: 'build', status: 'superseded' }),
+      reportText({ at, commit: 'a', phase: 'deploy', status: 'superseded' }),
+      reportText({ at, commit: 'a', phase: 'deploy', status: 'done' }),
+      reportText({ at, commit: 'a', phase: 'deploy', status: 'failed' }),
+      reportText({ at, commit: 'a', phase: 'build', status: 'already built' }),
+      reportText({ at, commit: 'a', phase: 'eval', status: 'failed' }),
+    ]).toEqual(['build cancelled for a newer commit', 'deploy cancelled for a newer commit', 'deployed', 'deploy failed', 'build already built', 'evaluation failed'])
   })
 
   it('says how long a machine has been silent', () => {

@@ -126,6 +126,13 @@ func TestForgejoSettingsNeedLoginAndKeepThePrivateKey(t *testing.T) {
 	if info["web"] != "http://forgejo.lan:3000/pablo/fleet" {
 		t.Fatalf("info %+v", info)
 	}
+	other := []string{"https://forgejo.home.lan/pablo/fleet.git"}
+	if code := e.do(t, "POST", "/api/forgejo/other", map[string][]string{"urls": other}, &st); code != 200 || strings.Join(st.OtherAddresses, " ") != other[0] {
+		t.Fatalf("other addresses: %d %+v", code, st)
+	}
+	if code := e.do(t, "POST", "/api/forgejo/other", map[string][]string{"urls": {"ftp://x/y"}}, &er); code != 400 {
+		t.Fatalf("an invalid address: %d %q", code, er.Error)
+	}
 }
 
 // The commit status token is saved through the web login only, after Forgejo

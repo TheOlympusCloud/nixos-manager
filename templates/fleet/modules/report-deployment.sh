@@ -1,11 +1,12 @@
 # Body of the report-deployment command (report-deployments.nix sets url,
-# token_file, host, state_dir, silent_after and root before it). comin runs it
+# token_file, host, state_dir, silent_after, stalled_after and root before it). comin runs it
 # after each deployment, and in newer versions after each build, with COMIN_*
 # variables describing it; a timer runs it with "heartbeat" every 15 minutes,
 # and another with "eval" every 2 minutes, which reports once a commit comin
 # could not evaluate (comin runs no command after an evaluation). A failure
 # carries the end of comin's log, where Nix says what failed. Every report
-# says which system the machine runs, boots and boots next.
+# says which system the machine runs, booted, boots next and comin last
+# switched to.
 # Reports that cannot be delivered wait, in order, in $state_dir/pending.jsonl;
 # every later run sends them first. When the reply to the run's own report
 # asks for it, the run also posts the closure of the system the machine runs
@@ -77,14 +78,72 @@ flush() {
   [[ ${#waiting[@]} -eq 0 ]]
 }
 
+# first_match prints the group v of the first line of file $2 that matches
+# the regular expression $1, or nothing.
+first_match() { jq -Rr --arg re "$1" 'capture($re) | .v' "$2" 2>/dev/null | head -n 1 || true; }
+
+# boot_default prints the system the boot loader starts next, from its own
+# configuration (comin installs systems through system-profiles/comin and
+# never sets /nix/var/nix/profiles/system, so no profile says it):
+# - systemd-boot: the entry set with bootctl set-oneshot or set-default (EFI
+#   variables), else loader.conf's default;
+# - GRUB: its first entry, NixOS's default, when grub.cfg's default is 0 and
+#   grub-reboot set no entry for the next boot;
+# - extlinux: its DEFAULT label;
+# - a container: the system /sbin/init starts.
+# It prints nothing when it cannot tell (another GRUB default, an entry it
+# cannot read, another boot loader): then nixos-manager says nothing about it.
+boot_default() {
+  local esp id='' var init='' toplevel='' sdboot=''
+  for esp in "$root/boot" "$root/efi" "$root/boot/efi"; do
+    [[ -r $esp/loader/loader.conf ]] || continue
+    sdboot=1
+    for var in LoaderEntryOneShot LoaderEntryDefault; do
+      var=$root/sys/firmware/efi/efivars/$var-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+      if [[ -z $id && -r $var ]]; then
+        # 4 bytes of attributes, then the name in UTF-16LE; entry names are ASCII.
+        id=$(tail -c +5 "$var" | tr -d '\0') || id=''
+      fi
+    done
+    if [[ -z $id ]]; then
+      id=$(first_match '^\s*default\s+(?<v>\S+)' "$esp/loader/loader.conf")
+    fi
+    if [[ -n $id && $id != */* && $id != *'*'* ]]; then
+      toplevel=$(first_match '^\s*options\s(?:.*\s)?init=(?<v>/nix/store/\S+)/init(?:\s|$)' "$esp/loader/entries/${id%.conf}.conf")
+    fi
+    break
+  done
+  if [[ -z $sdboot && -r $root/boot/grub/grub.cfg ]]; then
+    if [[ -z $(first_match '^next_entry=(?<v>.+)' "$root/boot/grub/grubenv") ]]; then
+      toplevel=$(jq -nRr '[inputs] as $l
+        | select([$l[] | capture("^\\s*set default=\"?(?<v>[^\"]*)\"?\\s*$").v | select(. != "${next_entry}")] == ["0"])
+        | first(range(0; $l | length) | select($l[.] | test("^\\s*menuentry\\s"))) as $i
+        | first($l[$i:][] | capture("\\sinit=(?<v>/nix/store/\\S+)/init(?:\\s|$)").v)' "$root/boot/grub/grub.cfg" 2>/dev/null) || toplevel=''
+    fi
+  elif [[ -z $sdboot && -r $root/boot/extlinux/extlinux.conf ]]; then
+    toplevel=$(jq -nRr '[inputs] as $l
+      | first($l[] | capture("^\\s*DEFAULT\\s+(?<v>\\S+)"; "i").v) as $d
+      | first(range(0; $l | length) | select(($l[.] | capture("^\\s*LABEL\\s+(?<v>\\S+)"; "i").v) == $d)) as $i
+      | first($l[$i + 1:][] | capture("^\\s*APPEND\\s(?:.*\\s)?init=(?<v>/nix/store/\\S+)/init(?:\\s|$)"; "i").v)' "$root/boot/extlinux/extlinux.conf" 2>/dev/null) || toplevel=''
+  elif [[ -z $sdboot ]] && init=$(readlink "$root/sbin/init" 2>/dev/null) && [[ $init == /nix/store/*/init ]]; then
+    toplevel=${init%/init} # lxc-container.nix links /sbin/init to the installed system's init
+  fi
+  # Only a system's store path: the manager refuses a whole report with anything else.
+  if [[ $toplevel =~ ^/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]+$ ]]; then
+    printf '%s\n' "$toplevel"
+  fi
+}
+
 # snapshot sets system to what runs now. A reboot is needed when the running
 # kernel, initrd or kernel modules are not the booted ones (a container has none).
 link() { readlink -e "$root$1" 2>/dev/null || true; }
 snapshot() {
-  local current booted profile reboot=false f
+  local current booted profile switched reboot=false f
   current=$(link /run/current-system)
   booted=$(link /run/booted-system)
-  profile=$(link /nix/var/nix/profiles/system)
+  profile=$(boot_default)
+  # comin sets its profile on its main branch only: a trial (testing branch) uses test, which installs nothing.
+  switched=$(link /nix/var/nix/profiles/system-profiles/comin)
   if [[ -n $current && -n $booted ]]; then
     for f in kernel initrd kernel-modules; do
       if [[ $(link "/run/booted-system/$f") != "$(link "/run/current-system/$f")" ]]; then
@@ -93,7 +152,7 @@ snapshot() {
     done
   fi
   running=${current#"$root"}
-  system=(--arg current "$running" --arg booted "${booted#"$root"}" --arg profile "${profile#"$root"}" --argjson reboot "$reboot")
+  system=(--arg current "$running" --arg booted "${booted#"$root"}" --arg profile "${profile#"$root"}" --arg switched "${switched#"$root"}" --argjson reboot "$reboot")
 }
 
 # asked says whether the reply to the run's own report (status $1) asks for
@@ -196,12 +255,13 @@ report() {
     # Waiting comin reports go first: they say what was deployed. While one
     # still waits, the heartbeat says the machine is up but not what it runs,
     # which the console would compare with an older deployment.
-    system=(--arg current "" --arg booted "" --arg profile "" --argjson reboot false)
+    system=(--arg current "" --arg booted "" --arg profile "" --arg switched "" --argjson reboot false)
     if flush; then
       snapshot
     fi
-    body=$(jq -nc --arg host "$host" "${system[@]}" --argjson silentAfter "$silent_after" \
-      '{$host, phase: "heartbeat", $current, $booted, $profile, $reboot, $silentAfter, sendsClosure: true}') || return 0
+    # stalled_after: a copy of report-deployments.nix from before it has none.
+    body=$(jq -nc --arg host "$host" "${system[@]}" --argjson silentAfter "$silent_after" --argjson stalledAfter "${stalled_after:-3}" \
+      '{$host, phase: "heartbeat", $current, $booted, $profile, $switched, $reboot, $silentAfter, $stalledAfter, sendsClosure: true}') || return 0
     code=$(post "$body" "$reply")
     if [[ $code != 2?? ]]; then
       echo "report-deployment: could not report to $url (HTTP $code)" >&2
@@ -239,7 +299,7 @@ report() {
     --arg ref "$ref" --arg generation "$generation" --arg error "$error" --arg log "$log" "${system[@]}" \
     '{$host, $commit, $phase, $status, ref: $ref[:200], generation: $generation[:64],
       error: (if $log == "" then $error[:2000] else $log + "\n\n" + $error[:1000] end),
-      $current, $booted, $profile, $reboot, sendsClosure: true}') || return 0
+      $current, $booted, $profile, $switched, $reboot, sendsClosure: true}') || return 0
   if [[ $mode == eval ]]; then # once per evaluation, delivered or not: a waiting report goes out later
     printf '%s\n' "$generation" >"$state_dir/eval-reported" || true
   fi
