@@ -319,6 +319,9 @@ func TestReadResultsFit(t *testing.T) {
 		{"search_packages", map[string]any{"query": "a"}}, {"search_options", map[string]any{"host": "workstation", "query": "services"}},
 		{"list_targets", nil}, {"list_secrets", nil}, {"list_modules", nil}, {"fleet_dependencies", nil},
 	} {
+		if c.name == "search_packages" && !haveBrotli(t) {
+			continue
+		}
 		res := call(t, cs, c.name, c.args, nil)
 		if n := len(text(res)); res.IsError || n > 20000 || strings.Contains(text(res), `"next"`) {
 			t.Errorf("%s: %d bytes: %.200s", c.name, n, text(res))

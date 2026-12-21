@@ -46,3 +46,18 @@ func TestServeDrainsRequests(t *testing.T) {
 		t.Fatalf("the request got %q", body)
 	}
 }
+
+func TestGibEnv(t *testing.T) {
+	for v, want := range map[string]uint64{"": 7, "2": 2 << 30, "0.5": 1 << 29, "0": 0} {
+		t.Setenv("NIXMGR_TEST_GIB", v)
+		if got, err := gibEnv("NIXMGR_TEST_GIB", 7); err != nil || got != want {
+			t.Errorf("%q: %d %v, want %d", v, got, err, want)
+		}
+	}
+	for _, v := range []string{"2G", "-1", "x"} {
+		t.Setenv("NIXMGR_TEST_GIB", v)
+		if _, err := gibEnv("NIXMGR_TEST_GIB", 7); err == nil {
+			t.Errorf("%q accepted", v)
+		}
+	}
+}

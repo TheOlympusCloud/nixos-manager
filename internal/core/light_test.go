@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -146,5 +147,60 @@ func TestLightModeChecksNoPushedCommit(t *testing.T) {
 	}
 	if tip := s.TipCheck(context.Background(), "main"); tip != nil {
 		t.Fatalf("tip check in light mode: %+v", tip)
+	}
+}
+
+// In light mode nothing that runs unasked evaluates the fleet: a commit, a
+// push, the push webhook, Deployments and the notifier run no nix eval,
+// search, build or flake check, and queue no job. The machines evaluate and
+// build what they deploy.
+func TestLightModeEvaluatesNothingByItself(t *testing.T) {
+	ctx := context.Background()
+	s, f, _ := forgejoFleet(t)
+	ok(t, s.Jobs.SetLight(true))
+	calls := filepath.Join(t.TempDir(), "calls")
+	t.Setenv("NIXMGR_CALLS", calls)
+	s.Jobs.Nix = script(t, "nix", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$NIXMGR_CALLS\"\nexec "+s.Jobs.Nix+" \"$@\"\n")
+	ok(t, os.WriteFile(filepath.Join(filepath.Dir(s.Jobs.Nix), "nix-instantiate"), []byte(fakeNixInstantiate), 0o755))
+	s.Deploys = must[*Deployments](t)(OpenDeployments(t.TempDir(), s.Repo))
+	s.Deploys.Systems = s.Jobs
+	before := len(s.Jobs.List())
+
+	write(t, s.Repo, "hosts/web", "web kernel=2\n")
+	ok(t, s.Stage(ctx, nil))
+	sha := must[string](t)(s.Commit(ctx, "feat: web", false))
+	must[string](t)(s.Push(ctx, false))
+	clone := laptop(t, s)
+	otherCommit(t, clone, "hosts/db", "db kernel=2\n")
+	pushed := strings.TrimSpace(gitOut(t, clone, "rev-parse", "HEAD"))
+	if code := deliver(t, f, "main", sha, pushed); code != 202 {
+		t.Fatalf("hook: %d", code)
+	}
+	waitFor(t, "the fetch", func() bool { c, _, _ := s.Repo.Read("hosts/db"); return c == "db kernel=2\n" })
+	now := time.Now()
+	ok(t, s.Deploys.Record(ReportIn{Host: "web", Commit: sha, Status: "done", Current: storePath('a', "nixos-system-web")}, now))
+	ok(t, s.Deploys.Record(ReportIn{Host: "db", Commit: pushed, Status: "failed", Error: "error: db does not evaluate"}, now))
+	ov := must[DeployOverview](t)(s.Deployments(ctx))
+	if len(ov.Machines) != 2 || ov.Machines[1].Host != "web" || ov.Machines[1].State != "behind" || ov.Machines[1].Expected != "" {
+		t.Fatalf("deployments %+v", ov.Machines)
+	}
+	n := must[*Notifier](t)(OpenNotifier(t.TempDir(), s))
+	es, looked := n.fleetEvents(ctx, now)
+	if !looked["deploy"] || !slices.ContainsFunc(es, func(e Event) bool { return e.Key == "deploy-failed:db:"+pushed }) {
+		t.Fatalf("the notifier saw %+v %v", es, looked)
+	}
+	n.Tick(ctx, now.Add(notifyWarmup))
+	time.Sleep(100 * time.Millisecond) // a job queued by any of them would start
+
+	b, _ := os.ReadFile(calls)
+	for _, c := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		for _, bad := range []string{" eval ", " search ", " build ", " flake check "} {
+			if strings.Contains(" "+c+" ", bad) {
+				t.Errorf("ran nix %s", c)
+			}
+		}
+	}
+	if jobs := s.Jobs.List(); len(jobs) != before {
+		t.Fatalf("queued %+v", jobs[:len(jobs)-before])
 	}
 }

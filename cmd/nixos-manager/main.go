@@ -43,7 +43,11 @@ Environment:
   NIXMGR_REMOTE    git remote to clone from and push to (optional; also settable in Settings)
   NIXMGR_LISTEN    address to listen on (default 127.0.0.1:8080)
   NIXMGR_NIX, NIXMGR_NIXFMT, NIXMGR_NIXD   tool commands (default nix, nixfmt, nixd)
-  NIXMGR_EVAL_JOBS machines evaluated at once (default 2, or 1 on a single CPU; about 1 GB each)
+  NIXMGR_EVAL_JOBS Nix evaluations at once, in every job together (default 1; about 1 GB each)
+  NIXMGR_MIN_FREE_GIB  no Nix job runs while the store's or $NIXMGR_DATA's file system has less
+                   free (default 2)
+  NIXMGR_NIX_CACHE_GIB  $HOME/.cache/nix is trimmed to this at start-up and daily (default 2;
+                   0 never trims)
   NIXMGR_CHECK_BUILD   1: checks build the changed machines here (default 0: they evaluate and
                    dry-build them, and each builds itself when comin deploys)
   NIXMGR_MCP_WAIT  seconds an MCP tool waits for its job before answering with the job's
@@ -82,6 +86,19 @@ func fail(err error) {
 	os.Exit(1)
 }
 
+// gibEnv reads a size in GiB, such as 2 or 0.5, from key, in bytes.
+func gibEnv(key string, def uint64) (uint64, error) {
+	v := os.Getenv(key)
+	if v == "" {
+		return def, nil
+	}
+	n, err := strconv.ParseFloat(v, 64)
+	if err != nil || n < 0 || n > 1<<20 {
+		return 0, fmt.Errorf("%s: want a size in GiB, such as 2 or 0.5, not %q", key, v)
+	}
+	return uint64(n * (1 << 30)), nil
+}
+
 func env(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -116,6 +133,14 @@ func run() error {
 	if err != nil || mcpWait < 1 {
 		return fmt.Errorf("NIXMGR_MCP_WAIT: want the seconds an MCP tool waits for its job, 1 or more, not %q", os.Getenv("NIXMGR_MCP_WAIT"))
 	}
+	minFree, err := gibEnv("NIXMGR_MIN_FREE_GIB", core.DefaultMinFree)
+	if err != nil {
+		return err
+	}
+	cacheMax, err := gibEnv("NIXMGR_NIX_CACHE_GIB", core.DefaultNixCacheMax)
+	if err != nil {
+		return err
+	}
 	checkBuild, err := strconv.ParseBool(env("NIXMGR_CHECK_BUILD", "0"))
 	if err != nil {
 		return fmt.Errorf("NIXMGR_CHECK_BUILD: want 1 (checks build the changed machines) or 0 (they only evaluate them), not %q", os.Getenv("NIXMGR_CHECK_BUILD"))
@@ -123,6 +148,10 @@ func run() error {
 	data := env("NIXMGR_DATA", "/var/lib/nixos-manager")
 	if err := os.MkdirAll(data, 0o700); err != nil {
 		return err
+	}
+	// Left over by a stop in the middle of a job: no job runs yet.
+	if n := core.CleanTemp(os.TempDir(), time.Now()); n > 0 {
+		slog.Info("removed left-over temporary folders", "count", n, "dir", os.TempDir())
 	}
 	a, err := auth.New(hash, filepath.Join(data, "tokens.json"))
 	if err != nil {
@@ -145,6 +174,8 @@ func run() error {
 	if evalJobs > 0 {
 		svc.Jobs.EvalJobs = evalJobs
 	}
+	svc.Jobs.DiskPaths = append(svc.Jobs.DiskPaths, data)
+	svc.Jobs.MinFree = minFree
 	if err := svc.Jobs.PersistChecks(filepath.Join(data, "checks.json")); err != nil {
 		return err
 	}
@@ -202,6 +233,9 @@ func run() error {
 		return err
 	}
 	go notifier.Run(ctx)
+	if cache, err := os.UserCacheDir(); err == nil && cacheMax > 0 { // Nix's: $XDG_CACHE_HOME/nix, else $HOME/.cache/nix
+		go svc.Jobs.Housekeep(ctx, os.TempDir(), filepath.Join(cache, "nix"), int64(cacheMax))
+	}
 	go svc.Updates.Run(ctx) // after forgejo.Resume: an update's check is reported to Forgejo too
 	slog.Info("nixos-manager listening", "addr", hs.Addr, "repo", repo.Dir, "version", version)
 	return serve(ctx, hs, ln)

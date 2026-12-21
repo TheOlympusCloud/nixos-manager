@@ -57,6 +57,9 @@ let
   own = machine {
     nix.gc.automatic = false;
     nix.settings.min-free = 0;
+    services.nixos-manager.minFreeGiB = 5;
+    systemd.services.nixos-manager.serviceConfig.MemoryMax = "4G";
+    systemd.services.nixos-manager-gc.enable = false;
   };
   warns = m: lib.any (lib.hasInfix "checks build nothing") m.config.warnings;
   inherit (system) config;
@@ -101,6 +104,23 @@ let
       config.nix.settings.min-free == 1024 * 1024 * 1024
       && config.nix.settings.max-free == 3 * 1024 * 1024 * 1024;
     "the host's own Nix settings win" = !own.config.nix.gc.automatic && own.config.nix.settings.min-free == 0;
+    "memory, CPU and IO limits for a small host" =
+      service.serviceConfig.MemoryHigh == "1536M"
+      && service.serviceConfig.MemoryMax == "2G"
+      && service.serviceConfig.OOMPolicy == "continue"
+      && service.serviceConfig.CPUWeight == 20
+      && service.serviceConfig.IOSchedulingClass == "idle";
+    "no Nix job under 2 GiB free" = service.environment.NIXMGR_MIN_FREE_GIB == "2";
+    "garbage collected every 10 minutes when space runs low" =
+      config.systemd.timers ? nixos-manager-gc
+      && lib.toList config.systemd.timers.nixos-manager-gc.timerConfig.OnCalendar == [ "*:0/10" ]
+      && lib.hasInfix "-lt ${toString (3 * 1024 * 1024 * 1024)} ]" config.systemd.services.nixos-manager-gc.script
+      && lib.hasInfix "nix-collect-garbage" config.systemd.services.nixos-manager-gc.script;
+    "a host overrides the limits, the threshold and the low-space collection" =
+      own.config.systemd.services.nixos-manager.serviceConfig.MemoryMax == "4G"
+      && own.config.systemd.services.nixos-manager.serviceConfig.MemoryHigh == "1536M"
+      && own.config.systemd.services.nixos-manager.environment.NIXMGR_MIN_FREE_GIB == "5"
+      && !(own.config.systemd.timers ? nixos-manager-gc);
   };
   makeKey = cached.config.systemd.services.nixos-manager-cache-key.serviceConfig.ExecStart;
   failed = lib.attrNames (lib.filterAttrs (_: ok: !ok) checks);

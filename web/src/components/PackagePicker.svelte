@@ -70,7 +70,7 @@
     <p class="error-text" role="alert">{error}</p>
   {:else if indexJob}
     <div role="status">
-      <p><span class="dot busy"></span> <strong>Indexing nixpkgs…</strong> The first search reads every package of the pinned nixpkgs; with real Nix this takes a few minutes.</p>
+      <p><span class="dot busy"></span> <strong>Indexing nixpkgs…</strong> The first search downloads the package list of the pinned nixpkgs's NixOS release, in seconds.</p>
       <div class="log" use:frame={'square'}>{#key indexJob}<JobLog jobId={indexJob} compact />{/key}</div>
     </div>
   {:else if results && !results.length}

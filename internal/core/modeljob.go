@@ -197,9 +197,46 @@ func (js *Jobs) Model(ctx context.Context, at string) (*Model, *Job, error) {
 
 func emptyModel() *Model { return &Model{Hosts: []Host{}, Homes: []Home{}, Inputs: []Input{}} }
 
+// FleetModel is the working copy's model for what works without one
+// (Deployments, dependencies, the notifier): nil while it is evaluated. In
+// light mode they start no evaluation: it is the working copy's model when a
+// view had it evaluated, else the newest one evaluated, else nil.
+func (js *Jobs) FleetModel(ctx context.Context) *Model {
+	if !js.Light() {
+		m, _, _ := js.Model(ctx, "working")
+		return m
+	}
+	tree, err := js.Repo.WorkingTree(ctx)
+	if err == nil && tree == "" {
+		return emptyModel()
+	}
+	js.mu.Lock()
+	defer js.mu.Unlock()
+	if err == nil {
+		if m := js.models[tree]; m != nil {
+			return m
+		}
+		if m := js.loadModel(tree); m != nil { // evaluated before a restart
+			js.keepModel(tree, m)
+			return m
+		}
+	}
+	if n := len(js.modelOrder); n > 0 {
+		return js.models[js.modelOrder[n-1]]
+	}
+	return nil
+}
+
+// coalesced says whether key is a view whose tree moves on (the working copy,
+// the last commit, what a push lands on): a newer request for it skips the
+// older ones still waiting. A commit's or a check's never are.
+func coalesced(key string) bool {
+	return key == "model:working" || key == "model:head" || key == "model:pushed"
+}
+
 // modelFor returns the model of tree, or the job computing it, which it queues
-// if there is none. Only the working copy's requests may be skipped by newer
-// ones. js.mu must be held.
+// if there is none. Only a coalesced view's requests may be skipped by newer
+// ones for the same view. js.mu must be held.
 func (js *Jobs) modelFor(tree, key string) (*Model, *Job, error) {
 	if m := js.models[tree]; m != nil {
 		return m, nil, nil
@@ -210,14 +247,14 @@ func (js *Jobs) modelFor(tree, key string) (*Model, *Job, error) {
 	}
 	for _, j := range js.jobs {
 		if j.Req.Kind == "model" && j.tree == tree && !j.finishedState() {
-			if key != "model:working" {
+			if !coalesced(key) || key != j.key { // another view waits on it too
 				j.keep.Store(true)
 			}
 			j.skip.Store(false) // the files came back to this tree: it is wanted again
 			return nil, j, nil
 		}
 	}
-	if key == "model:working" { // the working copy moved on: older evaluations still waiting are pointless
+	if coalesced(key) { // the view moved on: its older evaluations still waiting are pointless
 		for _, j := range js.jobs {
 			if j.key == key && !j.keep.Load() && j.Info(false).State == "queued" {
 				j.skip.Store(true)
@@ -480,6 +517,11 @@ func (js *Jobs) discover(ctx context.Context, src string) (map[string][]string, 
 // flake in src and decodes its JSON result into out. The evaluation is pure:
 // fleet code must not read the server's files, such as the age key.
 func (js *Jobs) evalJSON(ctx context.Context, src string, args map[string]string, expr string, out any) error {
+	release, err := js.slot(ctx) // before the time limit: waiting for another evaluation is not this one's time
+	if err != nil {
+		return fmt.Errorf("stopped while another Nix evaluation ran: %w", err)
+	}
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	ref, err := js.lockedFlake(ctx, src)
@@ -491,7 +533,13 @@ func (js *Jobs) evalJSON(ctx context.Context, src string, args map[string]string
 	for _, k := range slices.Sorted(maps.Keys(args)) {
 		call += " " + k + " = " + nixString(args[k]) + ";"
 	}
-	cmd := js.nixCmd(ctx, js.nixArgs("eval", "--json", "--expr", call+" }")...)
+	eval := []string{"eval", "--json", "--expr", call + " }"}
+	if js.Light() {
+		// No check here reuses the machines' derivations: compute their paths without writing
+		// thousands of .drv files to the store for each evaluated tree.
+		eval = slices.Insert(eval, 2, "--read-only")
+	}
+	cmd := js.nixCmd(ctx, js.nixArgs(eval...)...)
 	var stderr bytes.Buffer
 	stdout := capped{max: maxEvalOutput}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -537,6 +585,9 @@ func (js *Jobs) lockedFlake(ctx context.Context, src string) (string, error) {
 // pure evaluation accepts, for the editor's language server. cleanup removes
 // the export.
 func (js *Jobs) WorkingFlake(ctx context.Context) (ref string, cleanup func(), err error) {
+	if err := js.roomForNix(); err != nil {
+		return "", nil, err
+	}
 	tree, err := js.Repo.WorkingTree(ctx)
 	if err != nil {
 		return "", nil, err

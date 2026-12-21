@@ -204,6 +204,9 @@ func gatedService(t *testing.T) (*Service, func()) {
 	t.Helper()
 	s := newService(t)
 	s.Jobs.Nix = script(t, "nix", gateNix)
+	// These tests are about the lanes: the held check's nix flake check keeps one evaluation slot,
+	// the fleet model the check queues gets the other (TestOneNixEvaluationAtATime has one).
+	s.Jobs.EvalJobs = 2
 	release := filepath.Join(t.TempDir(), "release")
 	t.Setenv("RELEASE", release)
 	t.Cleanup(func() { os.WriteFile(release, nil, 0o644) }) // never leave a worker waiting
