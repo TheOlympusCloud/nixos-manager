@@ -1,6 +1,6 @@
 <script lang="ts">
   import { frame } from '../../lib/ascii'
-  import { driftDetail, excerpt, failedStep, reportText, short, silenceDetail, stateDetail, stepText } from '../../lib/deployments'
+  import { driftDetail, excerpt, failedStep, progressText, reportText, short, silenceDetail, stateDetail } from '../../lib/deployments'
   import { deployOf, deploys, watchDeployments } from '../../lib/deployments.svelte'
   import { link } from '../../lib/router.svelte'
   import { ago } from '../../lib/util'
@@ -44,7 +44,7 @@
     </dl>
     {#if m.progress}
       <p class="small state"><Bar v={m.progress.percent / 100} w={30} live label="How much of the deployment is done" /> {m.progress.percent}%, {100 - m.progress.percent}% left</p>
-      <p class="muted small"><span class="mono">{short(m.progress.commit)}</span> · {stepText(m.progress)} · started {ago(m.progress.started)}</p>
+      <p class="muted small">{progressText(m.progress)}</p>
     {:else if !m.failure}<p class="muted small state">{stateDetail(m)}</p>{/if}
     {#if m.silent}<p class="small state warn-line" role="status">{silenceDetail(m)}</p>{/if}
     {#if m.drift}<p class="small state {m.drift === 'restart' ? 'muted' : 'warn-line'}" role="status">{driftDetail(m)}</p>{/if}

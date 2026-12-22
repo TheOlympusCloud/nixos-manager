@@ -221,8 +221,8 @@ describe('deployments under way', () => {
 
   it('says what each machine does', () => {
     expect(Object.fromEntries(deploySlide(rolling, now).map((r) => [r.m.host, r.detail]))).toEqual({
-      ares: 'Switching to the new system',
-      hades: 'Building 12 of 40, downloading 9 of 310 · psysonic-1.2',
+      ares: 'c3 · Switching to the new system · started 3 min ago',
+      hades: 'c3 · Building 12 of 40, downloading 9 of 310 · psysonic-1.2 · started 3 min ago',
       nas: 'comin picks the commit up within a minute or so',
       old: 'its report module is older: update it from Health to see how far it is',
       laptop: 'comin could not build c3.',

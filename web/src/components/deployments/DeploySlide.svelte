@@ -1,17 +1,15 @@
 <script lang="ts">
   import type { DeployOverview } from '../../lib/api'
   import { frame } from '../../lib/ascii'
-  import { deploySlide, short, type SlideRow } from '../../lib/deployments'
+  import { deploySlide } from '../../lib/deployments'
   import { plural } from '../../lib/format'
   import { machineLink } from '../../lib/router.svelte'
-  import { ago } from '../../lib/util'
   import Bar from '../cell/Bar.svelte'
 
   /** How far each machine of the rollout under way is, live; nothing when none deploys. */
   let { ov }: { ov: DeployOverview } = $props()
 
   const rows = $derived(deploySlide(ov))
-  const what = ({ m: { progress: p }, detail }: SlideRow) => (p ? `${short(p.commit)} · ${detail} · started ${ago(p.started)}` : detail)
   const done = $derived(rows.filter((r) => r.state === 'done').length)
 </script>
 
@@ -25,7 +23,7 @@
           <span class="meter"><Bar v={r.percent / 100} w={48} live={r.state === 'running'} label="{r.m.host}: how much of the deployment is done" /></span>
           <span class="pct num">{r.state === 'running' || r.state === 'done' ? `${r.percent}%` : ''}</span>
           <span class="left">{r.label}</span>
-          <span class="what muted">{what(r)}</span>
+          <span class="what muted">{r.detail}</span>
         </li>
       {/each}
     </ul>

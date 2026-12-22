@@ -117,6 +117,9 @@ export function stepText(p: DeployProgress): string {
   return what[0].toUpperCase() + what.slice(1) + (p.item ? ` · ${p.item}` : '')
 }
 
+/** A deployment under way in one line: its commit, what the machine does now, and since when. */
+export const progressText = (p: DeployProgress, now = Date.now()) => `${short(p.commit)} · ${stepText(p)} · started ${ago(p.started, now)}`
+
 const lately = (at: string | undefined, now: number) => !!at && now - Date.parse(at) < 3600_000
 /** It lags a commit its branch got less than an hour ago. */
 const catchingUp = (m: MachineDeployment, now: number) => m.state === 'behind' && lately(m.behindSince, now)
@@ -127,7 +130,7 @@ export type SlideRow = { m: MachineDeployment; state: 'running' | 'waiting' | 'f
 export function deploySlide(ov: DeployOverview | null, now = Date.now()): SlideRow[] {
   const rows = (ov?.machines ?? []).flatMap((m): SlideRow[] => {
     const p = m.progress
-    if (p) return [{ m, state: 'running', percent: p.percent, label: `${100 - p.percent}% left`, detail: stepText(p) }]
+    if (p) return [{ m, state: 'running', percent: p.percent, label: `${100 - p.percent}% left`, detail: progressText(p, now) }]
     if (catchingUp(m, now) && !m.silent)
       return m.sendsProgress
         ? [{ m, state: 'waiting', percent: 0, label: 'Waiting', detail: 'comin picks the commit up within a minute or so' }]
