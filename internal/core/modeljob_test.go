@@ -192,6 +192,25 @@ func TestNewerModelSkipsQueuedOlderOnes(t *testing.T) {
 	}
 }
 
+// Some options of one machine do not wait for every machine to evaluate: they
+// take the next turn.
+func TestOptionValuesDoNotWaitForTheWholeFleet(t *testing.T) {
+	ctx := context.Background()
+	s := fleetService(t, "testdata/fleet")
+	countingNix(t, s)
+	_, fleet, err := s.Jobs.Model(ctx, "working")
+	ok(t, err)
+	for fleet.Info(false).State == "queued" {
+		time.Sleep(5 * time.Millisecond)
+	}
+	_, values, err := s.Jobs.OptionValues(ctx, []string{"time.timeZone"}, []string{"pi"})
+	ok(t, err)
+	v, f := wait(t, values), wait(t, fleet)
+	if v.State != "passed" || f.State != "passed" || !v.Finished.Before(f.Finished) {
+		t.Fatalf("values %s at %s, the fleet %s at %s", v.State, v.Finished, f.State, f.Finished)
+	}
+}
+
 // The last commit's view moves on too: a newer commit's evaluation skips the
 // older one still waiting. So do option values of an older working copy, but
 // not those of other options.
@@ -210,6 +229,10 @@ func TestNewerRequestForTheSameViewSkipsTheQueuedOne(t *testing.T) {
 	}
 	commit("1\n")
 	_, older, _ := s.Jobs.Model(ctx, "head")
+	_, runningValues, _ := s.Jobs.OptionValues(ctx, []string{"time.timeZone"}, nil)
+	for runningValues.Info(false).State == "queued" {
+		time.Sleep(5 * time.Millisecond)
+	}
 	_, oldValues, _ := s.Jobs.OptionValues(ctx, []string{"services.openssh.enable"}, nil)
 	_, otherValues, _ := s.Jobs.OptionValues(ctx, []string{"networking.hostName"}, nil)
 	commit("2\n")

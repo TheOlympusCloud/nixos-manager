@@ -28,12 +28,13 @@ const (
 	keepChecks   = 1000 // passed trees remembered; the oldest are forgotten first
 )
 
-// Jobs runs Nix commands in four lanes, each one job at a time in submission
+// Jobs runs Nix commands in five lanes, each one job at a time in submission
 // order: checks, which build machines and can take long; the systems deployed
-// machines should run, for Deployments; installer ISOs (iso.go); and everything
-// else (the fleet model, search indexes, option values, lock and update), so
-// the fleet views never queue behind the others. Their Nix processes that
-// evaluate still take turns, EvalJobs at a time (slot), to bound memory. It
+// machines should run, for Deployments; installer ISOs (iso.go); option values,
+// often of one machine; and everything else (the fleet model, search indexes,
+// lock and update), so none queues behind the others' whole jobs. Their Nix
+// processes that evaluate still take turns, EvalJobs at a time (slot), to bound
+// memory: a machine of one job, then what another job waits for. It
 // keeps the jobs' output for the UI and MCP, and remembers which staged trees
 // passed a check, in checks.json once PersistChecks has named it.
 type Jobs struct {
@@ -74,10 +75,11 @@ type Jobs struct {
 	passed       map[string]CheckPass // by tree
 	passedOrder  []string             // the passed trees, oldest first
 	checksPath   string               // "" keeps them in memory only
-	queue        chan *Job            // every kind but check and system
+	queue        chan *Job            // every kind without a lane of its own
 	checkQueue   chan *Job
 	systemQueue  chan *Job
 	isoQueue     chan *Job
+	valuesQueue  chan *Job
 	systems      map[string]SystemEval // by commit/host
 	systemOrder  []string
 	closures     map[string]closureEntry // by "from to" system paths
@@ -93,11 +95,12 @@ type Jobs struct {
 
 func newJobs(repo *Repo) *Jobs {
 	j := &Jobs{Repo: repo, Nix: "nix", Nixfmt: "nixfmt", EvalJobs: 1, DiskPaths: []string{"/nix/store"}, MinFree: DefaultMinFree, passed: map[string]CheckPass{}, models: map[string]*Model{}, indexes: map[string]any{}, indexErrs: map[string]error{},
-		queue: make(chan *Job, queueLength), checkQueue: make(chan *Job, queueLength), systemQueue: make(chan *Job, queueLength), isoQueue: make(chan *Job, queueLength), systems: map[string]SystemEval{}}
+		queue: make(chan *Job, queueLength), checkQueue: make(chan *Job, queueLength), systemQueue: make(chan *Job, queueLength), isoQueue: make(chan *Job, queueLength), valuesQueue: make(chan *Job, queueLength), systems: map[string]SystemEval{}}
 	go j.worker(j.queue)
 	go j.worker(j.checkQueue)
 	go j.worker(j.systemQueue)
 	go j.worker(j.isoQueue)
+	go j.worker(j.valuesQueue)
 	return j
 }
 
@@ -382,6 +385,8 @@ func (js *Jobs) enqueueDo(req JobRequest, tree, key string, do func(context.Cont
 		lane = js.systemQueue
 	case "iso":
 		lane = js.isoQueue
+	case "values":
+		lane = js.valuesQueue
 	}
 	select {
 	case lane <- job:
@@ -544,6 +549,11 @@ func (js *Jobs) nixArgs(args ...string) []string {
 // started are killed, and Wait returns even if a child keeps the output open.
 func (js *Jobs) nixCmd(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, js.Nix, args...)
+	// An evaluation keeps a core busy for minutes: the server and git, which answer
+	// the machines and the views, go first. The kernel lowers its disk priority with it.
+	if nice, err := exec.LookPath("nice"); err == nil && cmd.Err == nil {
+		cmd.Path, cmd.Args = nice, append([]string{"nice", "-n", "19"}, cmd.Args...)
+	}
 	ownGroup(cmd)
 	cmd.WaitDelay = 5 * time.Second
 	return cmd

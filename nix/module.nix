@@ -275,11 +275,11 @@ in
 
         # A small host: one evaluation at a time takes about a gigabyte (NIXMGR_EVAL_JOBS), and the
         # service gives way to the host's other work. Builds and downloads run in the nix-daemon.
-        MemoryHigh = lib.mkDefault "1536M";
+        # No MemoryHigh or idle IO class: they would slow the web server down with the evaluation it
+        # runs, and the machines' reports would time out. Nix runs at the lowest priority instead.
         MemoryMax = lib.mkDefault "2G";
         OOMPolicy = lib.mkDefault "continue"; # the evaluation the kernel stops fails, the service stays
         CPUWeight = lib.mkDefault 20;
-        IOSchedulingClass = lib.mkDefault "idle";
 
         # Hardening. Nix needs: the daemon socket (connecting works on a read-only mount), the network
         # (fetching flake inputs, git and SSH to the remote) and a writable home ($HOME/.cache/nix).

@@ -428,11 +428,14 @@ It keeps itself within that, with defaults you can change:
   caches, which Nix's garbage collector never touches) is trimmed to
   `NIXMGR_NIX_CACHE_GIB` (2) at start-up and daily, the least recently written
   first, and the temporary folders (`nixmgr-*`) a stop left behind are removed.
-- **Service limits** (module, `mkDefault`): `MemoryHigh` 1536M and `MemoryMax`
-  2G (an evaluation larger than that is stopped and fails, `OOMPolicy`
-  `continue` keeps the service),
-  `CPUWeight` 20 and idle IO scheduling. Override them with
+- **Service limits** (module, `mkDefault`): `MemoryMax` 2G (an evaluation
+  larger than that is stopped and fails, `OOMPolicy` `continue` keeps the
+  service) and `CPUWeight` 20. Override them with
   `systemd.services.nixos-manager.serviceConfig`.
+- **Answers first.** Nix runs at the lowest priority (`nice` 19), so pages, MCP
+  calls and the machines' reports keep answering while it evaluates. Option
+  values (**Compare**, `compare_option`) wait for the machine being evaluated,
+  not for the whole fleet.
 
 Health shows the server's free space and memory under its title, and MCP's
 `status` returns them as `server`. To see where the disk goes, run

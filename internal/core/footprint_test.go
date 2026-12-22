@@ -101,6 +101,23 @@ exit $code
 	}
 }
 
+// The server and git answer first: Nix gets the processor time they leave.
+func TestNixRunsAtTheLowestPriority(t *testing.T) {
+	s := fleetService(t, "testdata/fleet")
+	at := filepath.Join(t.TempDir(), "nice")
+	s.Jobs.Nix = script(t, "nix", "#!/bin/sh\nnice >> "+at+"\nexec "+s.Jobs.Nix+" \"$@\"\n")
+	_, j, err := s.Jobs.Model(context.Background(), "working")
+	ok(t, err)
+	if info := wait(t, j); info.State != "passed" {
+		t.Fatalf("model: %+v", info)
+	}
+	for _, n := range strings.Fields(fileOf(t, at)) {
+		if n != "19" {
+			t.Fatalf("Nix ran at niceness %s", n)
+		}
+	}
+}
+
 func TestCleanTemp(t *testing.T) {
 	dir := t.TempDir()
 	old := time.Now().Add(-48 * time.Hour)
