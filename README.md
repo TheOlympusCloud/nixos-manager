@@ -1701,13 +1701,16 @@ nixos-rebuild switch --flake /etc/nixos#nixos-manager
 ```
 
 From then on the button runs those two commands (`nixos-manager-update.service`).
-The page follows it, loses the server for a moment at the end and reloads on the
-new version. When something goes wrong the server keeps, or gets back, what it
-had, `flake.lock` included:
+The page follows it, loses the server for a moment at the end and then reloads on
+the new version. When something goes wrong the server keeps, or gets
+back, what it had, `flake.lock` included:
 
-- a version that does not download or build is not installed;
+- a version that does not download or build, or that NixOS refuses to switch to,
+  is not installed;
 - a version that is installed but does not answer within about 90 seconds is
-  undone: the server switches back to the system it ran before.
+  undone: the server switches back to the system it ran before;
+- so is an update that is stopped or killed halfway. A power cut is the
+  exception: it leaves things as they were at that moment.
 
 The banner then says so, and Settings → Version shows the end of the log
 (`journalctl -u nixos-manager-update` has all of it).

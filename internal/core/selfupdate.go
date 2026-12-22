@@ -63,7 +63,7 @@ type SelfUpdateStatus struct {
 // SelfUpdateRun is the update under way, or the last one since the host started.
 type SelfUpdateRun struct {
 	// State is requested, fetching, building (and switching to it), checking
-	// (that the new version answers), reverting (it does not), done or failed.
+	// (that the new version answers), reverting (it did not work), done or failed.
 	State string `json:"state"`
 	Log   string `json:"log"` // its last lines
 }

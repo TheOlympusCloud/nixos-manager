@@ -20,11 +20,14 @@ let
       pkgs.coreutils
       pkgs.curl
       pkgs.gitMinimal # for a flake in a git repository
+      pkgs.util-linux # flock
     ];
     text = ''
       flake=${lib.escapeShellArg cfg.selfUpdate.flake}
       url=http://${lib.optionalString (lib.hasPrefix ":" cfg.listen) "127.0.0.1"}${cfg.listen}
       profile=/nix/var/nix/profiles/system
+      current=/run/current-system
+      switch_lock=/run/nixos/switch-to-configuration.lock
     ''
     + builtins.readFile ./self-update.sh;
   };
@@ -252,6 +255,7 @@ in
         ExecStart = lib.getExe selfUpdate;
         ExecStopPost = "${lib.getExe selfUpdate} stopped";
         TimeoutStartSec = "2h"; # a build without the binary cache on a small host is slow, not endless
+        TimeoutStopSec = "15min"; # going back is a switch too
         RuntimeDirectory = "nixos-manager-update"; # its state and log, which the web page shows
         RuntimeDirectoryPreserve = true;
       };
