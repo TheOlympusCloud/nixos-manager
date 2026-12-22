@@ -10,6 +10,27 @@ let
   inherit (lib) mkOption types;
   cache = cfg.binaryCache;
   cacheDir = "/var/lib/nixos-manager-cache";
+  # What nixos-manager-update runs, as root.
+  selfUpdate = pkgs.writeShellApplication {
+    name = "nixos-manager-update";
+    runtimeInputs = [
+      config.nix.package
+      config.system.build.nixos-rebuild
+      config.programs.ssh.package # for a flake input over SSH
+      pkgs.coreutils
+      pkgs.curl
+      pkgs.gitMinimal # for a flake in a git repository
+      pkgs.util-linux # flock
+    ];
+    text = ''
+      flake=${lib.escapeShellArg cfg.selfUpdate.flake}
+      url=http://${lib.optionalString (lib.hasPrefix ":" cfg.listen) "127.0.0.1"}${cfg.listen}
+      profile=/nix/var/nix/profiles/system
+      current=/run/current-system
+      switch_lock=/run/nixos/switch-to-configuration.lock
+    ''
+    + builtins.readFile ./self-update.sh;
+  };
   # The cache's signing key, made once: never in the Nix store or a repository.
   cacheKey = pkgs.writeShellApplication {
     name = "nixos-manager-cache-key";
@@ -146,6 +167,22 @@ in
       '';
     };
 
+    selfUpdate = {
+      enable = lib.mkEnableOption ''
+        updating nixos-manager from its web page: a button there starts the `nixos-manager-update`
+        service, which updates the `nixos-manager` input of `flake` and switches this host to it as
+        root. Anyone with the login password can then install the newest commit of that input, and
+        nothing else. Not for a host that comin or another tool deploys: it would switch it back'';
+      flake = mkOption {
+        type = types.str;
+        default = "/etc/nixos#nixos-manager";
+        description = ''
+          The flake this host is built from, as for `nixos-rebuild --flake`: a folder with a `flake.nix`
+          whose input for this repository is named `nixos-manager`, and this host's name in it.
+        '';
+      };
+    };
+
     extraEnvironment = mkOption {
       type = types.attrsOf types.str;
       default = { };
@@ -161,6 +198,10 @@ in
       {
         assertion = lib.hasPrefix "/var/lib/" cfg.dataDir;
         message = "services.nixos-manager.dataDir must be under /var/lib (it is the service's StateDirectory).";
+      }
+      {
+        assertion = !(cfg.selfUpdate.enable && config.services.comin.enable or false);
+        message = "services.nixos-manager.selfUpdate is not for a host that comin deploys: comin would switch it back. Update the repository's nixos-manager input instead.";
       }
     ];
     warnings = lib.optional (cache.enable && !cfg.checks.build) (
@@ -196,6 +237,32 @@ in
           nix-collect-garbage
         fi
       '';
+    };
+
+    # The button: the service writes this file, and systemd starts the update.
+    systemd.paths.nixos-manager-update = lib.mkIf cfg.selfUpdate.enable {
+      description = "Update nixos-manager when it asks for it";
+      wantedBy = [ "multi-user.target" ];
+      pathConfig.PathChanged = "${cfg.dataDir}/update-request";
+    };
+    systemd.services.nixos-manager-update = lib.mkIf cfg.selfUpdate.enable {
+      description = "Update nixos-manager and switch to it";
+      # The switch this makes must not stop it halfway (as nixos-upgrade.service).
+      restartIfChanged = false;
+      unitConfig.X-StopOnRemoval = false;
+      startLimitIntervalSec = 0; # updates that fail fast would stop the path unit, and with it the button
+      wants = [ "network-online.target" ];
+      after = [ "network-online.target" ];
+      environment = config.nix.envVars // { HOME = "/root"; } // config.networking.proxy.envVars;
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = lib.getExe selfUpdate;
+        ExecStopPost = "${lib.getExe selfUpdate} stopped";
+        TimeoutStartSec = "2h"; # a build without the binary cache on a small host is slow, not endless
+        TimeoutStopSec = "15min"; # going back is a switch too
+        RuntimeDirectory = "nixos-manager-update"; # its state and log, which the web page shows
+        RuntimeDirectoryPreserve = true;
+      };
     };
 
     users.users.nixos-manager = {
@@ -258,6 +325,7 @@ in
         NIXMGR_MIN_FREE_GIB = toString cfg.minFreeGiB;
       }
       // lib.optionalAttrs (cfg.remote != null) { NIXMGR_REMOTE = cfg.remote; }
+      // lib.optionalAttrs cfg.selfUpdate.enable { NIXMGR_SELF_UPDATE = "/run/nixos-manager-update"; }
       // cfg.extraEnvironment;
 
       serviceConfig = {

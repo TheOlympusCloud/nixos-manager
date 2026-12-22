@@ -37,6 +37,7 @@
             (import ./modules/managed.nix ./hosts/${name}/managed.json)
             ./modules/common.nix
             inputs.comin.nixosModules.comin
+            { nixpkgs.overlays = [ inputs.comin.overlays.default ]; } # comin's module takes its package from pkgs
             inputs.home-manager.nixosModules.home-manager
           ];
         };

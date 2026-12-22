@@ -103,6 +103,9 @@ An MCP server gives automation the same features.
   which versions change on each machine, a notification says it is ready (or
   failed), and **Merge** puts it on `main` with one click. Nothing reaches the
   machines before that click.
+- **Updates itself**: a banner says when this repository has a newer version,
+  and **Update now** installs it and goes back to the old one if it does not
+  answer. See [Update from the web interface](#update-from-the-web-interface).
 - **Changes in NixOS terms**: before committing, see per machine which
   packages, versions, services, users, ports and settings the working copy
   changes, and which inputs moved. History shows the same for every commit,
@@ -318,6 +321,7 @@ container's own nixpkgs, which needs Go 1.26: NixOS 26.05 or newer.
          email = "you@example.com";
        };
        passwordHashFile = "/var/lib/secrets/nixos-manager-password";
+       selfUpdate.enable = true; # the Update now button
      };
      # For `nixos-manager hash-password`.
      environment.systemPackages = [ config.services.nixos-manager.package ];
@@ -370,7 +374,8 @@ state directory), `listen` (default `0.0.0.0:8080`),
 `remote` (sets `NIXMGR_REMOTE`; leave it out to connect Forgejo in Settings),
 `environmentFile` (extra secrets as `KEY=value`), `extraEnvironment`,
 `binaryCache` (see [Binary cache](#binary-cache)), `checks.build` (Checks
-that only evaluate, at the top) and `minFreeGiB` ([What it needs](#what-it-needs)).
+that only evaluate, at the top), `minFreeGiB` ([What it needs](#what-it-needs))
+and `selfUpdate` ([Update from the web interface](#update-from-the-web-interface)).
 
 The module also keeps the host's Nix store small, as defaults you can
 override in the same configuration: `nix.gc` collects garbage every day and
@@ -502,7 +507,8 @@ like every other machine:
    From then on comin (on in every machine through `modules/common.nix`) pulls
    from Forgejo and switches the container; `/etc/nixos` is no longer used.
    `path:` reads the files as they are, so do this with nothing uncommitted.
-   Updating nixos-manager itself is then an update of its flake input.
+   Updating nixos-manager itself is then an update of its flake input: leave
+   `selfUpdate` out here, since comin would switch the container back.
 
 ## Run it with Docker Compose
 
@@ -1673,6 +1679,58 @@ commit message may not bring its own `Via` trailer.
 
 ## Upgrading
 
+### Update from the web interface
+
+A banner above every page says when `main` of this repository has commits the
+server was not built from, with a link to them. The server asks GitHub at most
+once an hour, while someone has the page open, and sends nothing but its own
+commit. **Settings → Version** shows the commit it runs and has **Check now**.
+
+**Update now** in the banner installs the newest version. It needs one line in
+the server's configuration, because it changes the server as root:
+
+```nix
+services.nixos-manager.selfUpdate.enable = true;
+```
+
+Install the version that has this option by hand once, with that line added:
+
+```sh
+nix flake update nixos-manager --flake /etc/nixos
+nixos-rebuild switch --flake /etc/nixos#nixos-manager
+```
+
+From then on the button runs those two commands (`nixos-manager-update.service`).
+The page follows it, loses the server for a moment at the end and then offers to
+reload on the new version. When something goes wrong the server keeps, or gets
+back, what it had, `flake.lock` included:
+
+- a version that does not download or build, or that NixOS refuses to switch to,
+  is not installed;
+- a version that is installed but does not answer within about 90 seconds is
+  undone: the server switches back to the system it ran before;
+- so is an update that is stopped or killed halfway. A power cut is the
+  exception: it leaves things as they were at that moment.
+
+The banner then says so, and Settings → Version shows the end of the log
+(`journalctl -u nixos-manager-update` has all of it).
+
+- The web server itself stays unprivileged: it can only ask for the update,
+  never say what to install. Anyone with the login password can start one; API
+  tokens and MCP cannot.
+- The switch applies whatever else changed in the server's configuration since
+  its last switch.
+- If the server's flake is not `/etc/nixos#nixos-manager`, set
+  `services.nixos-manager.selfUpdate.flake`. Its input must be named
+  `nixos-manager`.
+- With Docker, or on a machine comin deploys, there is a banner but no button:
+  build the new image, or update the fleet's `nixos-manager` input. (The option
+  is refused where comin is on, since comin would switch it back.) An image
+  built without `--build-arg VERSION=$(git rev-parse --short HEAD)` does not
+  know its commit, so it shows no banner either.
+
+### Notes for older versions
+
 From a version before cancelled builds, stalled machines and **Deploying now**:
 update the server first, then the report module from Health (version 3), and
 commit and push it. The deployment that brings it to a machine is the last one
@@ -1752,6 +1810,7 @@ this release:
 | `NIXMGR_TRUSTED_PROXIES` | Reverse proxies besides loopback, as addresses or CIDR ranges, whose `X-Forwarded-For` names the client for the login limits (e.g. the Docker gateway) |
 | `NIXMGR_MCP_WAIT` | Seconds an MCP tool waits for its job, at most, before it answers with the job's state for `get_job` (default 45: under the 60 s after which a reverse proxy commonly drops a request that sends nothing; lower it below your proxy's read timeout) |
 | `NIXMGR_NIX`, `NIXMGR_NIXFMT`, `NIXMGR_NIXD` | Tool commands (default `nix`, `nixfmt`, `nixd`) |
+| `NIXMGR_SELF_UPDATE` | Folder where the host's update service keeps its state and log; set by `services.nixos-manager.selfUpdate`. Without it there is no **Update now** |
 | `TZ` | Time zone of the update schedule (default the system's; UTC in the Docker image) |
 | `NIXMGR_CHECK_BUILD` | `1`: checks build the machines a change touches on the server (`services.nixos-manager.checks.build = true`). Default `0`: checks evaluate and dry-build them without building them, each machine builds itself when comin deploys, and a start drops the GC roots of the systems earlier checks built |
 | `NIXMGR_EVAL_JOBS` | Nix evaluations at once, in every job queue together: NixOS evaluations, `nix flake check`, builds and installer ISOs (default 1). Each machine is a whole NixOS evaluation, about 1 GB of memory. **Evaluate again** after a failure re-evaluates only the machines that failed |
@@ -2139,6 +2198,19 @@ made by an earlier nixos-manager still has an older one: **Health** and the
 machine's Packages and Home tabs say so and offer **Update managed.nix**, which writes this
 release's file, and `modules/managed-configs.py` next to it, for you to review in Changes. Changes you made to them by hand are replaced,
 so check the diff. A `managed.json` written for an older module stays valid. MCP: `update_managed_module`.
+
+### Updating a fleet's comin
+
+Since 22 December 2026, comin's module takes its package from `pkgs`. A fleet
+made before that needs one more line in its `flake.nix`, below
+`inputs.comin.nixosModules.comin`; the comin it has locked works with it too:
+
+```nix
+{ nixpkgs.overlays = [ inputs.comin.overlays.default ]; }
+```
+
+Without it, the next update of the comin input fails on every machine with
+"comin cannot be found in pkgs".
 
 ## Visual editing on an existing repository
 

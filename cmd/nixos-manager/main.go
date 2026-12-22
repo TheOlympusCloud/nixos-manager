@@ -52,6 +52,8 @@ Environment:
                    dry-build them, and each builds itself when comin deploys)
   NIXMGR_MCP_WAIT  seconds an MCP tool waits for its job before answering with the job's
                    state, for get_job (default 45: under a reverse proxy's 60 s idle timeout)
+  NIXMGR_SELF_UPDATE   state folder of the host service that updates nixos-manager when asked
+                   (set by services.nixos-manager.selfUpdate; without it, no Update button)
   NIXMGR_TRUSTED_PROXIES   reverse proxies besides loopback (addresses or CIDR ranges) whose
                    X-Forwarded-For names the client for the login limits
   TZ               time zone of the update schedule (default the system's, else UTC)
@@ -222,8 +224,10 @@ func run() error {
 		MCP:  mcpserver.Handler(svc, version, time.Duration(mcpWait)*time.Second),
 		Nixd: strings.Fields(env("NIXMGR_NIXD", "nixd")),
 
-		Forgejo:        forgejo,
-		Notify:         notifier,
+		Forgejo: forgejo,
+		Notify:  notifier,
+		SelfUpdate: &core.SelfUpdate{Version: version, API: core.CompareAPI, Request: filepath.Join(data, "update-request"),
+			Dir: os.Getenv("NIXMGR_SELF_UPDATE"), Jobs: svc.Jobs},
 		TrustedProxies: proxies,
 	}
 	// No write timeout: job streams, the editor socket and MCP calls are long-lived.
