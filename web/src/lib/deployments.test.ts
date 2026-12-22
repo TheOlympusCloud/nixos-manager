@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { Commit, DeployOverview, MachineDeployment } from './api'
-import { driftDetail, excerpt, failedStep, forgetQuestion, reportText, reportUpdateText, installCommand, onSharedToken, localOnly, pollInterval, progress, rollbackOf, rollingOut, rollout, silenceDetail, sortRank, stateDetail, stateLabel, stateTone, tileOf, trialOf, tryTargets, urlLine } from './deployments'
+import type { Commit, DeployOverview, DeployProgress, MachineDeployment } from './api'
+import { deploySlide, driftDetail, excerpt, failedStep, forgetQuestion, reportText, reportUpdateText, installCommand, onSharedToken, localOnly, mergeProgress, pollInterval, progress, rollbackOf, rollingOut, rollout, silenceDetail, sortRank, stateDetail, stateLabel, stateTone, stepText, tileOf, trialOf, tryTargets, urlLine } from './deployments'
 
 const commit = (sha: string, subject = sha): Commit => ({ sha, short: sha.slice(0, 7), author: 'Pablo', email: 'p@x', date: '2026-11-19T10:00:00Z', subject })
 const m = (host: string, extra: Partial<MachineDeployment> = {}): MachineDeployment => ({ host, state: 'current', branch: 'main', main: 'main', testing: `testing-${host}`, behind: 0, reports: [], silent: false, silentAfter: 2, stalledAfter: 3, heartbeats: true, ...extra })
@@ -184,5 +184,75 @@ describe('deployments', () => {
     )
     expect(reportUpdateText({ files: [], machines: [], url: 'http://manager:8080', addressed: [], byHand: [], notEvaluated: [] })).toBe('The report module was already this release’s.')
     expect(reportUpdateText({ files: [], machines: [], url: '', addressed: [], byHand: [], notEvaluated: [] })).toContain('set fleet.deployReport.url as Deployments → Setup shows')
+  })
+})
+
+describe('deployments under way', () => {
+  const p = (extra: Partial<DeployProgress> = {}): DeployProgress => ({ commit: 'c3', step: 'build', percent: 30, built: 12, toBuild: 40, fetched: 9, toFetch: 310, item: 'psysonic-1.2', started: '2026-11-19T11:57:00Z', at: '2026-11-19T11:59:58Z', ...extra })
+  const recent = { behind: 1, behindSince: '2026-11-19T11:55:00Z', target: 'c3' }
+  const rolling: DeployOverview = {
+    ...ov,
+    machines: [
+      m('web', { commit: 'c3', target: 'c3', deployedAt: '2026-11-19T11:58:00Z' }),
+      m('nas', { state: 'behind', commit: 'c2', sendsProgress: true, ...recent }),
+      m('hades', { state: 'behind', commit: 'c2', sendsProgress: true, progress: p(), ...recent }),
+      m('ares', { state: 'behind', commit: 'c2', sendsProgress: true, progress: p({ step: 'deploy', percent: 90 }), ...recent }),
+      m('old', { state: 'behind', commit: 'c2', ...recent }),
+      m('laptop', { state: 'failed', target: 'c3', failure: { at: '2026-11-19T11:59:00Z', commit: 'c3', phase: 'build', status: 'failed' } }),
+      m('off', { state: 'behind', silent: true, commit: 'c2', ...recent }),
+      m('settled', { commit: 'c3', target: 'c3', deployedAt: '2026-11-18T09:00:00Z' }),
+    ],
+  }
+
+  it('lists the machines of a rollout, the nearest to its end first, with what is left', () => {
+    expect(deploySlide(rolling, now).map((r) => [r.m.host, r.state, r.percent, r.label])).toEqual([
+      ['ares', 'running', 90, '10% left'],
+      ['hades', 'running', 30, '70% left'],
+      ['nas', 'waiting', 0, 'Waiting'],
+      ['old', 'waiting', 0, 'No live progress'],
+      ['laptop', 'failed', 0, 'Build failed'],
+      ['web', 'done', 100, 'Done'],
+    ])
+  })
+
+  it('says what each machine does', () => {
+    expect(Object.fromEntries(deploySlide(rolling, now).map((r) => [r.m.host, r.detail]))).toEqual({
+      ares: 'Switching to the new system',
+      hades: 'Building 12 of 40, downloading 9 of 310 · psysonic-1.2',
+      nas: 'comin picks the commit up within a minute or so',
+      old: 'its report module is older: update it from Health to see how far it is',
+      laptop: 'comin could not build c3.',
+      web: 'Runs the last commit of main.',
+    })
+    expect(stepText(p({ step: 'eval' }))).toBe('Evaluating the configuration')
+    expect(stepText(p({ built: 0, toBuild: 0, fetched: 0, toFetch: 0, item: undefined }))).toBe('Preparing the build')
+    expect(stepText(p({ toBuild: 0, built: 0, item: undefined }))).toBe('Downloading 9 of 310')
+    // Nix can start more than it announced.
+    expect(stepText(p({ built: 41, fetched: 400 }))).toBe('Building 40 of 40, downloading 310 of 310 · psysonic-1.2')
+  })
+
+  it('is empty when nothing deploys', () => {
+    expect(deploySlide({ ...ov, machines: rolling.machines.filter((x) => ['web', 'laptop', 'off', 'settled'].includes(x.host)) }, now)).toEqual([])
+    expect(deploySlide(rolling, now + 2 * 3600_000).map((r) => r.m.host)).toEqual(['ares', 'hades']) // hours later only what still works
+    expect(deploySlide(null, now)).toEqual([])
+  })
+
+  it('shows how far a machine is in its state', () => {
+    expect(rolling.machines.map(stateLabel).slice(0, 4)).toEqual(['Up to date', 'Pending, 1 behind', 'Building, 30%', 'Switching, 90%'])
+    expect(stateLabel(m('pi', { state: 'failed', progress: p({ step: 'eval', percent: 5 }) }))).toBe('Evaluating, 5%') // the next attempt
+  })
+
+  it('puts the newest progress in the overview, and says when to ask for the rest', () => {
+    const fresh = (): DeployOverview => ({ ...rolling, machines: rolling.machines.map((x) => ({ ...x })) })
+    const at = (o: DeployOverview, h: string) => o.machines.find((x) => x.host === h)?.progress
+    const now30 = { hades: p(), ares: p({ step: 'deploy', percent: 90 }) }
+    let o = fresh()
+    expect(mergeProgress(o, { ...now30, hades: p({ percent: 55 }) })).toBe(false)
+    expect(at(o, 'hades')?.percent).toBe(55)
+    o = fresh()
+    expect(mergeProgress(o, { hades: p() })).toBe(true) // ares ended: its report says how
+    expect(at(o, 'ares')).toBeUndefined()
+    expect(mergeProgress(fresh(), { ...now30, nas: p() })).toBe(true)
+    expect(mergeProgress(fresh(), { ...now30, hades: p({ commit: 'c4' }) })).toBe(true)
   })
 })

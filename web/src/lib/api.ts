@@ -476,6 +476,8 @@ export const api = {
   revokeToken: (id: string) => request<void>('DELETE', `/api/tokens/${encodeURIComponent(id)}`, {}),
 
   deployments: () => get<DeployOverview>('/api/deployments'),
+  /** The deployments under way, by machine. */
+  deployProgress: () => get<Record<string, DeployProgress>>('/api/deployments/progress'),
   /** One machine's own report token. */
   deployToken: (host: string) => get<{ token: string }>('/api/deployments/token', { host }).then((r) => r.token),
   /** New tokens for every machine: those with an old one stop reporting until they get the new one. */
@@ -640,9 +642,28 @@ export type DeployReport = { at: string; commit: string; ref?: string; phase: 'd
 export type DeployState = 'current' | 'behind' | 'stalled' | 'failed' | 'unknown' | 'never'
 /** What a machine last said it runs (/run/current-system), booted, boots next (the boot loader's default) and comin last switched to. */
 export type SystemState = { at: string; current: string; booted?: string; profile?: string; switched?: string; reboot: boolean }
+/**
+ * A deployment under way: comin evaluates, builds, then switches (deploy). percent is of all three; built and fetched
+ * count what Nix has started, of what it announced; item is the last one it started to build.
+ */
+export type DeployProgress = {
+  commit: string
+  step: 'eval' | 'build' | 'deploy'
+  percent: number
+  built: number
+  toBuild: number
+  fetched: number
+  toFetch: number
+  item?: string
+  started: string
+  at: string
+}
 export type MachineDeployment = {
   host: string
   state: DeployState
+  progress?: DeployProgress
+  /** Its report module says how far a deployment is; an older one does not. */
+  sendsProgress?: boolean
   /** No report for more than silentAfter hours (0: never flagged), whatever the state. */
   silent: boolean
   silentAfter: number

@@ -1,9 +1,10 @@
 <script lang="ts">
   import { frame } from '../../lib/ascii'
-  import { driftDetail, excerpt, failedStep, reportText, short, silenceDetail, stateDetail } from '../../lib/deployments'
+  import { driftDetail, excerpt, failedStep, reportText, short, silenceDetail, stateDetail, stepText } from '../../lib/deployments'
   import { deployOf, deploys, watchDeployments } from '../../lib/deployments.svelte'
   import { link } from '../../lib/router.svelte'
   import { ago } from '../../lib/util'
+  import Bar from '../cell/Bar.svelte'
   import DeployBadge from './DeployBadge.svelte'
   import FailureActions from './FailureActions.svelte'
   import Icon from '../Icon.svelte'
@@ -41,7 +42,10 @@
       <dt>Follows</dt>
       <dd><span class="mono"><Icon name="branch" /> {m.branch}</span>{#if m.behind && m.state !== 'failed'}<span class="muted"> · {m.behind} behind</span>{/if}</dd>
     </dl>
-    {#if !m.failure}<p class="muted small state">{stateDetail(m)}</p>{/if}
+    {#if m.progress}
+      <p class="small state"><Bar v={m.progress.percent / 100} w={30} live label="How much of the deployment is done" /> {m.progress.percent}%, {100 - m.progress.percent}% left</p>
+      <p class="muted small"><span class="mono">{short(m.progress.commit)}</span> · {stepText(m.progress)} · started {ago(m.progress.started)}</p>
+    {:else if !m.failure}<p class="muted small state">{stateDetail(m)}</p>{/if}
     {#if m.silent}<p class="small state warn-line" role="status">{silenceDetail(m)}</p>{/if}
     {#if m.drift}<p class="small state warn-line" role="status">{driftDetail(m)}</p>{/if}
     {#if m.system?.reboot}<p class="muted small state">A reboot is pending: a deployment changed the kernel, its modules or the initrd, which only a reboot loads.</p>{/if}

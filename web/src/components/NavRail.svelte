@@ -30,6 +30,7 @@
   const errors = $derived(findings.some((i) => i.severity === 'error'))
   // Machines report deployments at any time: check gently everywhere, for this badge and the graph's.
   $effect(() => watchDeployments())
+  const deploying = $derived(deploys.overview?.machines.some((m) => m.progress))
   const failedDeploys = $derived(deploys.overview?.machines.filter((m) => m.state === 'failed').length ?? 0)
   const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
   const running = $derived(app.jobs.some((j) => ['check', 'lock', 'update'].includes(j.kind) && (j.state === 'running' || j.state === 'queued')))
@@ -63,6 +64,7 @@
     <Icon name={icon} />
     <span class="label">{label}</span>
     {#if view === 'changes' && running}<span class="dot busy" aria-label="A check is running"></span>{/if}
+    {#if view === 'deployments' && deploying}<span class="dot busy" aria-label="A machine is deploying"></span>{/if}
     {#if view === 'changes' && changes}<span class="count num" aria-label="{changes} changed files">{changes}</span>
     {:else if view === 'deployments' && failedDeploys}<span class="count num err" aria-label="{failedDeploys} failed deployments">{failedDeploys}</span>
     {:else if view === 'health' && findings.length}<span class="count num" class:warn={!errors} class:err={errors} aria-label="{findings.length} errors and warnings">{findings.length}</span>
