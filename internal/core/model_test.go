@@ -30,6 +30,24 @@ func TestParseInputs(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("inputs\n got %+v\nwant %+v", got, want)
 	}
+	for original, want := range map[string]string{
+		`"type":"github","owner":"o","repo":"r","ref":"v1.2.0"`:                                   "v1.2.0",
+		`"type":"github","owner":"o","repo":"r","ref":"0.4.1-rc1"`:                                "0.4.1-rc1",
+		`"type":"git","url":"https://git.example/r","ref":"refs/tags/latest"`:                     "latest",
+		`"type":"github","owner":"o","repo":"r","rev":"21ad96ad6a4d699a7f86c3d556aa25491194b33e"`: "21ad96a",
+		`"type":"github","owner":"NixOS","repo":"nixpkgs","ref":"nixos-26.05"`:                    "",
+		`"type":"github","owner":"o","repo":"r","ref":"v2"`:                                       "", // a branch as often as a tag
+		`"type":"github","owner":"NixOS","repo":"nix","ref":"2.24-maintenance"`:                   "",
+		`"type":"github","owner":"o","repo":"r","ref":"v2.31.1-maintenance"`:                      "",
+		`"type":"github","owner":"o","repo":"r","ref":"26.05"`:                                    "",
+		`"type":"github","owner":"o","repo":"r","ref":"v0.4"`:                                     "v0.4",
+		`"type":"github","owner":"o","repo":"r"`:                                                  "",
+	} {
+		in, err := parseInputs([]byte(`{"root":"root","nodes":{"root":{"inputs":{"x":"x"}},"x":{"locked":{"type":"github","rev":"abc"},"original":{` + original + `}}}}`))
+		if err != nil || len(in) != 1 || in[0].Pinned != want {
+			t.Errorf("%s: pinned to %+v (%v), want %q", original, in, err, want)
+		}
+	}
 	if in, err := parseInputs(nil); err != nil || len(in) != 0 {
 		t.Fatalf("no flake.lock: %v %v", in, err)
 	}

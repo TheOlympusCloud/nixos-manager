@@ -1,5 +1,5 @@
 // Fleet insights and their one-click fixes.
-import { ApiError, api, type Insight } from './api'
+import { ApiError, api, type Insight, type ServerUse } from './api'
 import { fleet, setOption, waitJob } from './fleet.svelte'
 import { fixPlan } from './insights'
 import { go } from './router.svelte'
@@ -14,6 +14,8 @@ export const health = $state({
   error: '',
   /** The insights are being computed (the model is evaluating). */
   computing: false,
+  /** This server's own disk and memory, as the last answer had them. */
+  server: null as ServerUse | null,
   /** Per insight id: a fix in progress or just applied (until the next evaluation). */
   fixing: {} as Record<string, FixState>,
 })
@@ -31,6 +33,7 @@ export async function loadInsights() {
       return
     }
     if (mine !== seq) return
+    if (r.server) health.server = r.server
     if (r.state === 'ready') {
       health.insights = r.insights ?? []
       health.error = ''

@@ -1,6 +1,8 @@
 package core
 
 import (
+	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,9 +42,10 @@ func TestInsights(t *testing.T) {
 			{Name: "nixpkgs", LastModified: now.Unix() - 75*day},
 			{Name: "home-manager", LastModified: now.Unix() - 40*day},
 			{Name: "comin", LastModified: now.Unix() - 3*day},
+			{Name: "lanzaboote", Pinned: "v1.2.0", LastModified: now.Unix() - 86*day},
 		},
 	}
-	got := Insights(m, nil, "", nil, now)
+	got := Insights(m, nil, nil, nil, now)
 	byID := map[string]Insight{}
 	for _, in := range got {
 		byID[in.ID] = in
@@ -57,6 +60,7 @@ func TestInsights(t *testing.T) {
 		"no-store-optimise":      "info",
 		"input-old:nixpkgs":      "warning",
 		"input-old:home-manager": "info",
+		"input-old:lanzaboote":   "info",
 		"not-managed":            "info",
 		"managed-old":            "warning",
 		"missing-package:htop":   "info",
@@ -87,11 +91,15 @@ func TestInsights(t *testing.T) {
 		t.Errorf("pi's key count is unknown, so the fix must warn about it: %v", in.NoSSHKey)
 	}
 	m.Hosts[1].Checks.SSHUserKeys = ip(2)
-	if in := insightByID(Insights(m, nil, "", nil, now), "ssh-password"); in.NoSSHKey != nil {
+	if in := insightByID(Insights(m, nil, nil, nil, now), "ssh-password"); in.NoSSHKey != nil {
 		t.Errorf("pi has keys now: %v", in.NoSSHKey)
 	}
 	if in := byID["no-auto-gc"]; len(in.Hosts) != 1 || in.Hosts[0] != "pi" || len(in.Fix.Settings) != 3 {
 		t.Errorf("gc insight should only list pi (server and laptop collect garbage) and set gc fully: %+v", in)
+	}
+	// An update of an input flake.nix pins to a release gives the same revision.
+	if in := byID["input-old:lanzaboote"]; in.Fix != nil || !strings.Contains(in.Detail, "v1.2.0") {
+		t.Errorf("a pinned input: %+v", in)
 	}
 	if in := byID["input-old:nixpkgs"]; in.Fix == nil || in.Fix.UpdateInput != "nixpkgs" {
 		t.Errorf("an old input should offer an update: %+v", in)
@@ -102,7 +110,7 @@ func TestInsights(t *testing.T) {
 	if _, ok := byID["missing-package:nano"]; ok {
 		t.Error("NixOS default packages are not a consistency issue")
 	}
-	if len(Insights(&Model{}, nil, "", nil, now)) != 0 {
+	if len(Insights(&Model{}, nil, nil, nil, now)) != 0 {
 		t.Error("an empty fleet has nothing to report")
 	}
 }
@@ -127,7 +135,7 @@ func TestReleaseInsights(t *testing.T) {
 	}
 	byID := func(m *Model, at time.Time) map[string]Insight {
 		out := map[string]Insight{}
-		for _, in := range Insights(m, nil, "", nil, at) {
+		for _, in := range Insights(m, nil, nil, nil, at) {
 			out[in.ID] = in
 		}
 		return out
@@ -183,7 +191,7 @@ func TestDeployInsights(t *testing.T) {
 	deploys := []MachineDeployment{
 		{Host: "web", State: "current", Reports: rep, Heartbeats: true},
 		{Host: "pi", State: "failed", Commit: strings.Repeat("a", 40), Reports: rep, Heartbeats: true,
-			Failure: &DeployReport{Commit: strings.Repeat("b", 40), Phase: "build", Status: "failed", Error: "error: attribute 'foo' missing"}},
+			Failure: &DeployReport{Commit: strings.Repeat("b", 40), Phase: "build", Status: "failed", Error: "cc a.c\ncc b.c\nerror: attribute 'foo' missing\nerror: 1 dependency"}},
 		{Host: "nas", State: "behind", Behind: 2, BehindSince: now.Add(-2 * time.Hour), Reports: rep, Heartbeats: true},
 		{Host: "fresh", State: "behind", Behind: 1, BehindSince: now.Add(-10 * time.Minute), Reports: rep, Heartbeats: true},
 		{Host: "new", State: "never", Reports: []DeployReport{}},
@@ -195,13 +203,17 @@ func TestDeployInsights(t *testing.T) {
 		{Host: "gone", State: "failed", Failure: &DeployReport{Status: "failed"}, Reports: rep, Drift: "manual"}, // not in the fleet
 		{Host: "hand", State: "current", Reports: rep, Heartbeats: true, Commit: strings.Repeat("c", 40), Drift: "manual", System: &SystemState{Reboot: true}},
 		{Host: "half", State: "current", Reports: rep, Heartbeats: true, Commit: strings.Repeat("c", 40), Drift: "unfinished"},
+		{Host: "tablet", State: "current", Reports: rep, Heartbeats: true, Commit: strings.Repeat("c", 40), Drift: "restart"},
 	}
-	m.Hosts = append(m.Hosts, Host{Name: "hand"}, Host{Name: "half"})
-	got := Insights(m, deploys, "", nil, now)
+	m.Hosts = append(m.Hosts, Host{Name: "hand"}, Host{Name: "half"}, Host{Name: "tablet"})
+	got := Insights(m, deploys, nil, nil, now)
 	f := insightByID(got, "deploy-failed:pi")
 	if f.Severity != "error" || f.Link != "#/deployments" || f.Title != "pi failed to build bbbbbbb" ||
-		!strings.Contains(f.Detail, "attribute 'foo' missing") || !strings.Contains(f.Detail, "still runs aaaaaaa") {
+		!strings.HasPrefix(f.Detail, "error: attribute 'foo' missing… ") || !strings.Contains(f.Detail, "still runs aaaaaaa") {
 		t.Errorf("deploy-failed: %+v", f)
+	}
+	if e := deployEvents(m, DeployOverview{Machines: deploys[1:2]}, now); len(e) != 1 || e[0].Message != "error: attribute 'foo' missing It still runs aaaaaaa." {
+		t.Errorf("the notification of the same failure: %+v", e)
 	}
 	if b := insightByID(got, "deploy-behind"); b.Severity != "warning" || strings.Join(b.Hosts, ",") != "nas" {
 		t.Errorf("deploy-behind: %+v", b)
@@ -214,6 +226,9 @@ func TestDeployInsights(t *testing.T) {
 	}
 	if h := insightByID(got, "drift-unfinished"); h.Severity != "warning" || strings.Join(h.Hosts, ",") != "half" || h.Title != "half did not finish switching" {
 		t.Errorf("drift-unfinished: %+v", h)
+	}
+	if h := insightByID(got, "restart-pending"); h.Severity != "info" || strings.Join(h.Hosts, ",") != "tablet" || h.Title != "tablet runs the deployed system after a restart" {
+		t.Errorf("restart-pending: %+v", h)
 	}
 	if h := insightByID(got, "reboot-pending"); h.Severity != "info" || strings.Join(h.Hosts, ",") != "hand" || h.Title != "hand needs a reboot" {
 		t.Errorf("reboot-pending: %+v", h)
@@ -232,8 +247,30 @@ func TestDeployInsights(t *testing.T) {
 	}
 	// Nobody reports yet: machines that never reported are not news.
 	quiet := []MachineDeployment{{Host: "new", State: "never", Reports: []DeployReport{}}}
-	if s := insightByID(Insights(m, quiet, "", nil, now), "deploy-never"); s.ID != "" {
+	if s := insightByID(Insights(m, quiet, nil, nil, now), "deploy-never"); s.ID != "" {
 		t.Errorf("deploy-never without reporting: %+v", s)
+	}
+}
+
+func TestFailureLog(t *testing.T) {
+	long := "cc 0\ncc 1\ncc 2\ncc 3\nerror: builder for 'x' failed\nerror: 1 dependency\nerror: 2 dependencies\n\ncomin says no\n"
+	for _, c := range []struct {
+		log  string
+		n    int
+		want string
+	}{
+		{long, 1, "error: builder for 'x' failed"},
+		{long, 4, "cc 3\nerror: builder for 'x' failed\nerror: 1 dependency\nerror: 2 dependencies"},
+		{long, 40, strings.TrimRight(long, "\n")},
+		{"starting\nwarning: the following units failed: a.service\nstatus\n\nfailed units on this machine: a.service, old.service\n\nexit status 4", 1, "warning: the following units failed: a.service"},
+		{"starting\nActivation script snippet 'agenix' failed (1)\n\nfailed units on this machine: old.service\n\nexit status 2", 1, "Activation script snippet 'agenix' failed (1)"},
+		{"starting\n\nfailed units on this machine: old.service\n\nexit status 2", 1, "exit status 2"},
+		{"a\nb\nc", 2, "b\nc"}, // nothing says what failed: the end
+		{"", 1, ""},
+	} {
+		if got := FailureLog(c.log, c.n); got != c.want {
+			t.Errorf("%d lines of %q: %q, want %q", c.n, c.log, got, c.want)
+		}
 	}
 }
 
@@ -253,7 +290,7 @@ func TestCominInsights(t *testing.T) {
 		{Name: "broken", Error: "boom"},
 	}}
 	got := map[string]Insight{}
-	for _, in := range Insights(m, nil, "git@forgejo.home.lan:pablo/nixos-config.git", nil, now) {
+	for _, in := range Insights(m, nil, []string{"git@forgejo.home.lan:pablo/nixos-config.git"}, nil, now) {
 		got[in.ID] = in
 	}
 	if in := got["no-comin"]; strings.Join(in.Hosts, ",") != "off" || in.Severity != "warning" {
@@ -262,7 +299,7 @@ func TestCominInsights(t *testing.T) {
 	if in := got["comin-other-repo"]; strings.Join(in.Hosts, ",") != "other" || !strings.Contains(in.Detail, "github.com/someone/dotfiles") {
 		t.Errorf("comin-other-repo: %+v", in)
 	}
-	for _, in := range Insights(m, nil, "", nil, now) {
+	for _, in := range Insights(m, nil, nil, nil, now) {
 		if in.ID == "comin-other-repo" {
 			t.Error("without a remote there is nothing to compare with")
 		}
@@ -274,7 +311,7 @@ func TestUncheckedCommitInsight(t *testing.T) {
 	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
 	sha := strings.Repeat("ab", 20)
 	at := func(state, job string) Insight {
-		return insightByID(Insights(&Model{}, nil, "", &CommitCheck{Branch: "main", Commit: sha, Subject: "pi: add htop", State: state, Job: job}, now), "unchecked-commit")
+		return insightByID(Insights(&Model{}, nil, nil, &CommitCheck{Branch: "main", Commit: sha, Subject: "pi: add htop", State: state, Job: job}, now), "unchecked-commit")
 	}
 	in := at("unchecked", "")
 	if in.Severity != "warning" || in.Title != "abababa on main has not passed a check" ||
@@ -293,8 +330,35 @@ func TestUncheckedCommitInsight(t *testing.T) {
 	if in := at("passed", ""); in.ID != "" {
 		t.Fatalf("passed: %+v", in)
 	}
-	if in := insightByID(Insights(&Model{}, nil, "", nil, now), "unchecked-commit"); in.ID != "" {
+	if in := insightByID(Insights(&Model{}, nil, nil, nil, now), "unchecked-commit"); in.ID != "" {
 		t.Fatalf("no tip: %+v", in)
+	}
+}
+
+// Only packages are compared: a desktop entry or another file a module puts in
+// systemPackages (makeDesktopItem, writeText) is not a package a machine lacks.
+func TestMissingPackageIgnoresFiles(t *testing.T) {
+	pkgs := func(names ...string) []Package {
+		var out []Package
+		for _, n := range names {
+			out = append(out, Package{Name: n, Files: []string{"modules/common.nix"}})
+		}
+		return out
+	}
+	m := &Model{Hosts: []Host{
+		{Name: "ares", Packages: pkgs("papercut-client", "papercut-client.desktop", "printers.conf", "python3.12", "unknown")},
+		{Name: "hades", Packages: pkgs("papercut-client", "papercut-client.desktop", "printers.conf", "python3.12", "unknown")},
+		{Name: "athena", Packages: pkgs()},
+	}}
+	var got []string
+	for _, in := range Insights(m, nil, nil, nil, time.Now()) {
+		if strings.HasPrefix(in.ID, "missing-package:") {
+			got = append(got, strings.TrimPrefix(in.ID, "missing-package:"))
+		}
+	}
+	slices.Sort(got)
+	if strings.Join(got, ",") != "papercut-client,python3.12" {
+		t.Errorf("missing-package for %v, want papercut-client and python3.12", got)
 	}
 }
 
@@ -305,12 +369,61 @@ func TestInsightsManagedVersions(t *testing.T) {
 		{Name: "b", ManagedFile: managed("b"), ManagedVersion: 7, Ports: Ports{Firewall: true}},
 	}}
 	old := ""
-	for _, in := range Insights(m, nil, "", nil, time.Now()) {
+	for _, in := range Insights(m, nil, nil, nil, time.Now()) {
 		if in.ID == "managed-old" {
 			old = strings.Join(in.Hosts, ",")
 		}
 	}
 	if old != "a" {
 		t.Errorf("managed-old for %q, want a", old)
+	}
+}
+
+// The console and comin may reach one Forgejo repository through different
+// addresses (an IP over SSH here, its name over HTTPS there). The same owner
+// and repository is the same repository once the machines on that address
+// deploy commits this working copy has, and none it lacks; or once the address
+// is set in Settings → Forgejo.
+func TestCominOtherAddressOfTheSameRepository(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	write(t, r, "flake.nix", "1\n")
+	c1 := commitAll(t, r, "first")
+	d := must[*Deployments](t)(OpenDeployments(t.TempDir(), r))
+	now := time.Now()
+	console, byName := "ssh://10.0.0.5/Pablo/nixos-config.git", "https://git.example/Pablo/nixos-config.git"
+	host := func(name string, remotes ...string) Host {
+		return Host{Name: name, ManagedFile: managed(name), Ports: Ports{Firewall: true},
+			Checks: Checks{AutoGC: true, AutoOptimise: true, Comin: true, CominRemotes: remotes}}
+	}
+	m := &Model{Hosts: []Host{host("ares", byName), host("hades", byName), host("pi", "https://git.example/Pablo/other-config.git")}}
+	other := func(remotes ...string) Insight {
+		t.Helper()
+		ov := must[DeployOverview](t)(d.Overview(ctx, m, now))
+		return insightByID(Insights(m, ov.Machines, remotes, nil, now), "comin-other-repo")
+	}
+
+	in := other(console)
+	if strings.Join(in.Hosts, ",") != "ares,hades,pi" || !strings.Contains(in.Detail, "Settings → Forgejo") {
+		t.Errorf("nothing reported yet proves it: %+v", in)
+	}
+	if in := other(console, byName); strings.Join(in.Hosts, ",") != "pi" {
+		t.Errorf("the address is set in Settings: %+v", in)
+	}
+	ok(t, d.Record(ReportIn{Host: "ares", Commit: c1, Ref: "origin/main", Status: "done"}, now))
+	ok(t, d.Record(ReportIn{Host: "pi", Commit: c1, Ref: "origin/main", Status: "done"}, now))
+	if in := other(console); strings.Join(in.Hosts, ",") != "pi" || !strings.Contains(in.Detail, "other-config") {
+		t.Errorf("ares deploys the console's commits; pi pulls another path: %+v", in)
+	}
+	ok(t, d.Record(ReportIn{Host: "hades", Commit: sha('e'), Ref: "origin/main", Status: "done"}, now))
+	in = other(console)
+	if strings.Join(in.Hosts, ",") != "ares,hades,pi" {
+		t.Errorf("hades deploys a commit the console does not have: %+v", in)
+	}
+	// Each kind of remote gets its own words: pi's is another repository, ares' and hades' maybe this one.
+	if !strings.Contains(in.Detail, "pi deploys from https://git.example/Pablo/other-config.git, not from the repository this console pushes to") ||
+		!strings.Contains(in.Detail, "ares and hades deploy from "+byName+": the same owner and repository as "+console) ||
+		strings.Contains(in.Detail, "other-config.git: the same owner") {
+		t.Errorf("mixed remotes: %s", in.Detail)
 	}
 }

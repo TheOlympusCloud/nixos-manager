@@ -3,6 +3,7 @@
   import { bigText, frame, odometer } from '../lib/ascii'
   import DeployBadge from '../components/deployments/DeployBadge.svelte'
   import DeploySetup from '../components/deployments/DeploySetup.svelte'
+  import DeploySlide from '../components/deployments/DeploySlide.svelte'
   import FailureActions from '../components/deployments/FailureActions.svelte'
   import Rollout from '../components/deployments/Rollout.svelte'
   import { api, type MachineDeployment } from '../lib/api'
@@ -86,6 +87,7 @@
         <DeploySetup {ov} />
       </section>
     {:else}
+      <DeploySlide {ov} />
       <div class="tiles">
         {#each tiles as t (t.label)}
           <div class="tile" class:zero={!t.value} use:frame={{ title: t.label, animate: true }}>

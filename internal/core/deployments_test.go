@@ -58,6 +58,69 @@ func TestDeploymentReportsAreValidatedAndKept(t *testing.T) {
 	}
 }
 
+// A report says when it happened, which can be long before it arrives, and one
+// sent twice (the machine gave up waiting for the answer) is kept once.
+func TestReportsKeepTheirTimeAndNoCopies(t *testing.T) {
+	d := must[*Deployments](t)(OpenDeployments(t.TempDir(), newRepo(t)))
+	now := time.Date(2026, 12, 21, 23, 0, 0, 0, time.UTC)
+	report := func(phase, status, gen, e string, at, arrives time.Time) {
+		t.Helper()
+		in := ReportIn{Host: "pi", Commit: sha('a'), Phase: phase, Status: status, Generation: gen, Error: e, Current: "/nix/store/" + strings.Repeat("a", 32) + "-nixos"}
+		if !at.IsZero() {
+			in.At = at.Unix()
+		}
+		ok(t, d.Record(in, arrives))
+	}
+	kept := func() string {
+		out := []string{}
+		for _, r := range d.reports["pi"] {
+			out = append(out, r.Status+" "+r.Generation+" "+r.At.Format("15:04")+" "+r.Error)
+		}
+		return strings.Join(out, "|")
+	}
+	is := func(want string) {
+		t.Helper()
+		if got := kept(); got != want {
+			t.Fatalf("kept %q\nwant %q", got, want)
+		}
+	}
+	built, done := now.Add(-13*time.Minute), now.Add(-12*time.Minute)
+	report("build", "built", "g1", "", built, now.Add(-12*time.Minute))
+	report("build", "built", "g1", "", built, now.Add(-7*time.Minute))
+	report("build", "built", "g1", "", time.Time{}, now.Add(-3*time.Minute)) // an older script
+	report("deploy", "done", "g1", "", done, now)
+	report("build", "built", "g1", "", built, now) // the copy arrives after the deployment
+	report("deploy", "done", "g1", "", done, now)
+	is("done g1 22:48 |built g1 22:47 ")
+	if l := d.live["pi"]; !l.Seen.Equal(now) || !l.System.At.Equal(done) {
+		t.Fatalf("seen %s, system of %s", l.Seen, l.System.At)
+	}
+
+	// comin tries a failed build again, the same generation, every 30 seconds: the last try is kept.
+	report("build", "failed", "g2", "no network", now, now)
+	report("build", "failed", "g2", "error: builder failed", now.Add(time.Minute), now.Add(time.Minute))
+	is("failed g2 23:01 error: builder failed|done g1 22:48 |built g1 22:47 ")
+	report("build", "built", "g2", "", now.Add(2*time.Minute), now.Add(2*time.Minute))
+	report("deploy", "failed", "g2", "", now.Add(3*time.Minute), now.Add(3*time.Minute))
+	is("failed g2 23:03 |built g2 23:02 |failed g2 23:01 error: builder failed|done g1 22:48 |built g1 22:47 ")
+
+	// A clock that is wrong is not believed.
+	late := now.Add(10 * time.Minute)
+	report("deploy", "done", "g3", "", late.Add(time.Hour), late)
+	report("deploy", "done", "g4", "", time.Unix(1000, 0), late)
+	for i, r := range d.reports["pi"][:2] {
+		if !r.At.Equal(late) {
+			t.Errorf("report %d: %s, want when it arrived", i, r.At)
+		}
+	}
+	// Without a generation nothing says it is the same deployment.
+	report("deploy", "done", "", "", late, late)
+	report("deploy", "done", "", "", late, late)
+	if n := len(d.reports["pi"]); n != 9 {
+		t.Errorf("%d reports", n)
+	}
+}
+
 // Each machine has its own report token, derived from a key only the server
 // knows; a token is only good for the machine it was made for.
 func TestHostTokensAndMachineCap(t *testing.T) {
@@ -482,7 +545,7 @@ func TestHeartbeatsAndSystemSnapshots(t *testing.T) {
 	dir := t.TempDir()
 	d := must[*Deployments](t)(OpenDeployments(dir, newRepo(t)))
 	now := time.Now().UTC().Truncate(time.Second)
-	beat := ReportIn{Host: "pi", Phase: "heartbeat", Current: storePath('a', "pi"), Booted: storePath('b', "pi"), Profile: storePath('a', "pi"), Reboot: true, SilentAfter: 2}
+	beat := ReportIn{Host: "pi", Phase: "heartbeat", Current: storePath('a', "pi"), Booted: storePath('b', "pi"), Profile: storePath('a', "pi"), Switched: storePath('a', "pi"), Reboot: true, SilentAfter: 2}
 	for name, in := range map[string]ReportIn{
 		"commit":       {Host: "pi", Phase: "heartbeat", Commit: sha('a')},
 		"status":       {Host: "pi", Phase: "heartbeat", Status: "done"},
@@ -492,6 +555,8 @@ func TestHeartbeatsAndSystemSnapshots(t *testing.T) {
 		"profile":      {Host: "pi", Phase: "heartbeat", Profile: storePath('a', "pi") + "\n"},
 		"negative":     {Host: "pi", Phase: "heartbeat", SilentAfter: -1},
 		"a year":       {Host: "pi", Phase: "heartbeat", SilentAfter: 24*366 + 1},
+		"switched":     {Host: "pi", Phase: "heartbeat", Switched: "/nix/var/nix/profiles/system-profiles/comin"},
+		"stalled":      {Host: "pi", Phase: "heartbeat", StalledAfter: ip(-1)},
 		"deploy paths": {Host: "pi", Commit: sha('a'), Status: "done", Current: "relative"},
 	} {
 		if err := d.Record(in, now); !errors.Is(err, ErrInvalid) {
@@ -503,7 +568,7 @@ func TestHeartbeatsAndSystemSnapshots(t *testing.T) {
 		t.Fatalf("a heartbeat became a deployment report: %v", d.reports)
 	}
 	l := d.live["pi"]
-	if !l.Seen.Equal(now.Add(-time.Hour)) || !l.Beat.Equal(l.Seen) || l.SilentAfter != 2 || l.System == nil || l.System.Current != beat.Current || !l.System.Reboot || l.System.Booted != beat.Booted {
+	if !l.Seen.Equal(now.Add(-time.Hour)) || !l.Beat.Equal(l.Seen) || l.SilentAfter != 2 || l.System == nil || l.System.Current != beat.Current || !l.System.Reboot || l.System.Booted != beat.Booted || l.System.Switched != beat.Switched {
 		t.Fatalf("after a heartbeat: %+v %+v", l, l.System)
 	}
 	// A deployment report moves the snapshot and the last report, not the heartbeat.
@@ -638,7 +703,7 @@ func TestDrift(t *testing.T) {
 	d := must[*Deployments](t)(OpenDeployments(t.TempDir(), r))
 	src := &fakeSystems{paths: map[string]string{}, asked: map[string][]string{}}
 	d.Systems = src
-	hosts := []string{"same", "manual", "boot", "partway", "switching", "stale", "pending", "elsewhere", "old"}
+	hosts := []string{"same", "manual", "boot", "partway", "switching", "stale", "pending", "elsewhere", "old", "bootonly", "byhand", "halfway"}
 	e := func(c, h string) string { return storePath(map[bool]byte{true: '1', false: '2'}[c == c1], h) } // what h builds at c
 	for _, h := range hosts {
 		for _, c := range []string{c1, c2} {
@@ -661,6 +726,11 @@ func TestDrift(t *testing.T) {
 	rec(time.Hour, deploy("manual", c2, e(c2, "manual"), e(c2, "manual")))
 	rec(time.Minute, ReportIn{Host: "manual", Phase: "heartbeat", Current: other, Profile: other}) // nixos-rebuild switch by hand
 	rec(time.Hour, deploy("boot", c2, e(c1, "boot"), e(c2, "boot")))                               // installed, not running
+	// Boot loaders the script cannot read (lanzaboote): comin's profile has it, and nothing was switched since the boot.
+	rec(time.Hour, ReportIn{Host: "bootonly", Commit: c2, Status: "done", Current: e(c1, "bootonly"), Booted: e(c1, "bootonly"), Switched: e(c2, "bootonly")})
+	rec(time.Hour, ReportIn{Host: "byhand", Commit: c2, Status: "done", Current: other, Booted: e(c1, "byhand"), Switched: e(c2, "byhand")})
+	rec(2*time.Hour, deploy("halfway", c1, other, e(c1, "halfway")))
+	rec(time.Hour, ReportIn{Host: "halfway", Commit: c2, Status: "failed", Error: "unit failed", Current: other, Profile: e(c1, "halfway")})
 	rec(2*time.Hour, deploy("partway", c1, e(c1, "partway"), e(c1, "partway")))
 	rec(time.Hour, ReportIn{Host: "partway", Commit: c2, Status: "failed", Error: "unit failed", Current: e(c2, "partway"), Profile: e(c2, "partway")})
 	rec(2*time.Hour, deploy("switching", c1, e(c1, "switching"), e(c1, "switching")))
@@ -678,7 +748,8 @@ func TestDrift(t *testing.T) {
 		got[m.Host] = m
 	}
 	for h, want := range map[string][2]string{
-		"same": {"", e(c2, "same")}, "manual": {"manual", e(c2, "manual")}, "boot": {"unfinished", e(c2, "boot")},
+		"same": {"", e(c2, "same")}, "manual": {"manual", e(c2, "manual")}, "boot": {"restart", e(c2, "boot")},
+		"bootonly": {"restart", e(c2, "bootonly")}, "byhand": {"manual", e(c2, "byhand")}, "halfway": {"unfinished", e(c1, "halfway")},
 		"partway": {"unfinished", e(c1, "partway")}, "switching": {"", ""}, "stale": {"", ""}, "pending": {"", ""},
 		"elsewhere": {"", ""}, "old": {"", ""},
 	} {
@@ -691,7 +762,7 @@ func TestDrift(t *testing.T) {
 	}
 	slices.Sort(src.asked[c1])
 	slices.Sort(src.asked[c2])
-	if !slices.Equal(src.asked[c1], []string{"partway"}) || !slices.Equal(src.asked[c2], []string{"boot", "manual", "partway", "pending", "same"}) {
+	if !slices.Equal(src.asked[c1], []string{"halfway", "partway"}) || !slices.Equal(src.asked[c2], []string{"boot", "bootonly", "byhand", "halfway", "manual", "partway", "pending", "same"}) {
 		t.Errorf("asked for %v", src.asked)
 	}
 	if _, ok := src.asked[sha('e')]; ok {
@@ -760,5 +831,129 @@ func TestDeploymentOverviewCulprits(t *testing.T) {
 	}
 	if i := slices.IndexFunc(ov.Machines, func(m MachineDeployment) bool { return m.Host == "one" }); ov.Machines[i].Culprits[0].Subject != "c11" {
 		t.Errorf("culprit %+v", ov.Machines[i].Culprits[0])
+	}
+}
+
+// What Nix and comin said when comin cancelled the build of 51e0410 on ares
+// because e806fd3 arrived (2026-12-11), and when claude-code failed to build
+// there while a newer commit arrived (2026-12-10): both end in comin's
+// "context canceled", only the second after an error from Nix.
+const (
+	cancelledBuild = "copying path '/nix/store/0x5f5kqmyfa1cyd5ssw6ps9i5qy0y5fn-source' from 'https://cache.nixos.org'...\n" +
+		"building '/nix/store/7mqcl0bxqbbbz5s4rq0aiy2c5c8d5w0i-etc.drv'...\n\ncontext canceled"
+	failedBuild = "error: Cannot build '/nix/store/5xjzy2a3m9a8v6l1kq1w8cqk3k7y6hdc-claude-code-2.0.76.drv'.\n" +
+		"       Reason: builder failed with exit code 1.\n" +
+		"       Last 25 log lines:\n       > npm error code ETARGET\n" +
+		"error: Cannot build '/nix/store/2b4s1l9d8kgs0a0g6m1h7y4qkq0rj3c9-system-path.drv'.\n" +
+		"       Reason: 1 dependency failed.\n\ncontext canceled"
+)
+
+// comin cancels a running build when a newer commit arrives, and reports the
+// cancelled one as failed. That report is superseded, not a failure: nothing
+// to revert. When comin then drops the newer commit (ares, 2026-12-11), the machine
+// keeps sending heartbeats and reports nothing more: after stalledAfter hours
+// it is stalled, and Health names the commit comin did not pick up.
+func TestSupersededBuildsAndStalledMachines(t *testing.T) {
+	ctx := context.Background()
+	r := newRepo(t)
+	write(t, r, "flake.nix", "0\n")
+	c0 := commitAll(t, r, "deployed")
+	write(t, r, "flake.nix", "1\n")
+	a := commitAll(t, r, "A")
+	write(t, r, "flake.nix", "2\n")
+	b := commitAll(t, r, "B")
+	pushed := time.Now() // when main got B, by its reflog
+	d := must[*Deployments](t)(OpenDeployments(t.TempDir(), r))
+	d.started = time.Time{}
+	rec := func(at time.Time, in ReportIn) {
+		t.Helper()
+		ok(t, d.Record(in, at))
+	}
+	beat := func(host string, at time.Time, stalledAfter *int) {
+		t.Helper()
+		rec(at, ReportIn{Host: host, Phase: "heartbeat", SilentAfter: 2, StalledAfter: stalledAfter})
+	}
+	for _, h := range []string{"ares", "athena", "hera", "zeus", "hermes", "late"} {
+		rec(pushed.Add(-3*time.Hour), ReportIn{Host: h, Commit: c0, Ref: "origin/main", Status: "done"})
+	}
+	// ares: A's build cancelled once B was on main, then only heartbeats.
+	rec(pushed.Add(30*time.Second), ReportIn{Host: "ares", Commit: a, Ref: "origin/main", Phase: "build", Status: "failed", Error: cancelledBuild})
+	// athena: a real failure, cancelled while B arrived.
+	rec(pushed.Add(30*time.Second), ReportIn{Host: "athena", Commit: a, Ref: "origin/main", Phase: "build", Status: "failed", Error: failedBuild})
+	// hera: cancelled before B was on main (comin restarted, say): nothing superseded it.
+	rec(pushed.Add(-time.Minute), ReportIn{Host: "hera", Commit: a, Ref: "origin/main", Phase: "build", Status: "failed", Error: cancelledBuild})
+	// zeus: the tip's own build cancelled: no newer commit.
+	rec(pushed.Add(30*time.Second), ReportIn{Host: "zeus", Commit: b, Ref: "origin/main", Phase: "build", Status: "failed", Error: cancelledBuild})
+	// hermes: like ares, on a fleet that never flags a stalled machine.
+	rec(pushed.Add(30*time.Second), ReportIn{Host: "hermes", Commit: a, Ref: "origin/main", Phase: "build", Status: "failed", Error: cancelledBuild})
+	// late: like ares, by a clock that runs behind, or before this server had B.
+	rec(pushed.Add(30*time.Second), ReportIn{Host: "late", Commit: a, Ref: "origin/main", Phase: "build", Status: "failed", Error: cancelledBuild, At: pushed.Add(-5 * time.Minute).Unix()})
+	m := fleet("ares", "athena", "hera", "zeus", "hermes", "late")
+	machines := func(now time.Time) map[string]MachineDeployment {
+		t.Helper()
+		out := map[string]MachineDeployment{}
+		for _, x := range must[DeployOverview](t)(d.Overview(ctx, m, now)).Machines {
+			out[x.Host] = x
+		}
+		return out
+	}
+
+	beat("ares", pushed.Add(50*time.Minute), nil)
+	beat("hermes", pushed.Add(50*time.Minute), ip(0))
+	got := machines(pushed.Add(time.Hour))
+	if x := got["ares"]; x.State != "behind" || x.Failure != nil || x.Culprits != nil || x.Reports[0].Status != "superseded" || x.Commit != c0 || x.StalledAfter != 3 {
+		t.Errorf("ares, an hour after B: %+v", x)
+	}
+	if x := got["athena"]; x.State != "failed" || x.Failure == nil || x.Failure.Status != "failed" || len(x.Culprits) != 1 || x.Culprits[0].SHA != a {
+		t.Errorf("athena failed to build A: %+v", x)
+	}
+	if x := got["late"]; x.State != "behind" || x.Reports[0].Status != "superseded" || !x.Reports[0].At.Before(pushed) {
+		t.Errorf("late, dated before B arrived: %+v", x)
+	}
+	for _, h := range []string{"hera", "zeus"} {
+		if x := got[h]; x.State != "failed" || x.Reports[0].Status != "failed" {
+			t.Errorf("%s: no newer commit when it was cancelled: %+v", h, x)
+		}
+	}
+	if s := d.reports["ares"][0].Status; s != "failed" {
+		t.Errorf("the stored report changed to %q", s)
+	}
+
+	beat("ares", pushed.Add(3*time.Hour+50*time.Minute), nil)
+	beat("hermes", pushed.Add(3*time.Hour+50*time.Minute), ip(0))
+	now := pushed.Add(4 * time.Hour)
+	ov := must[DeployOverview](t)(d.Overview(ctx, m, now))
+	got = map[string]MachineDeployment{}
+	for _, x := range ov.Machines {
+		got[x.Host] = x
+	}
+	if x := got["ares"]; x.State != "stalled" || x.Target != b || x.Failure != nil {
+		t.Errorf("ares, 4 hours after B: %+v", x)
+	}
+	if x := got["hermes"]; x.State != "behind" || x.StalledAfter != 0 {
+		t.Errorf("hermes never stalls: %+v", x)
+	}
+	ins := Insights(m, ov.Machines, nil, nil, now)
+	in := insightByID(ins, "deploy-stalled:ares")
+	if in.Severity != "warning" || in.Title != "comin on ares did not pick up "+b[:7] || !strings.Contains(in.Detail, "systemctl restart comin") || !strings.Contains(in.Detail, "push a new commit") {
+		t.Errorf("deploy-stalled: %+v", in)
+	}
+	if in := insightByID(ins, "deploy-failed:ares"); in.ID != "" {
+		t.Errorf("a superseded build is no failure: %+v", in)
+	}
+	if in := insightByID(ins, "deploy-failed:athena"); in.ID == "" {
+		t.Errorf("athena's failure is gone: %v", ids(ins))
+	}
+	if in := insightByID(ins, "deploy-behind"); slices.Contains(in.Hosts, "ares") {
+		t.Errorf("ares is stalled, not just behind: %+v", in)
+	}
+	var stuck []string
+	for _, e := range deployEvents(m, ov, now) {
+		if e.Kind == "deploy-stuck" {
+			stuck = append(stuck, e.Title)
+		}
+	}
+	if !slices.Contains(stuck, "comin on ares did not pick up "+b[:7]) {
+		t.Errorf("notifications: %q", stuck)
 	}
 }

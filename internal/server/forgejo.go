@@ -29,6 +29,12 @@ func (s *Server) forgejoRoutes(api *http.ServeMux) {
 		}
 		return state(r)
 	}))
+	api.HandleFunc("POST /api/forgejo/other", post(func(r *http.Request, in struct{ URLs []string }) (any, error) {
+		if err := s.Svc.SetOtherAddresses(r.Context(), in.URLs); err != nil {
+			return nil, err
+		}
+		return state(r)
+	}))
 	api.HandleFunc("POST /api/forgejo/key", post(func(r *http.Request, _ struct{}) (any, error) {
 		if _, err := f.Key(true); err != nil {
 			return nil, err

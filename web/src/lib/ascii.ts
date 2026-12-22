@@ -100,7 +100,8 @@ export function frameHTML(cols: number, rows: number, kind: FrameKind, o: FrameL
   const bot = [bl, ...h.repeat(cols - 2), br]
   const marks: { top: [string, [number, number]][]; bot: [string, [number, number]][] } = { top: [], bot: [] }
   if (o.title) marks.top.push(['b', put(top, 2, ' ' + o.title + ' ')])
-  if (o.tag) marks.top.push(['i', put(top, Math.max(2, cols - 4 - o.tag.length), ' ' + o.tag + ' ')])
+  const room = cols - 6 - (o.title ? o.title.length + 2 : 0) // for a tag, with a line between it and the title
+  if (o.tag && o.tag.length <= room) marks.top.push(['i', put(top, Math.max(2, cols - 4 - o.tag.length), ' ' + o.tag + ' ')])
   if (o.foot) marks.bot.push(['i', put(bot, Math.max(2, cols - 4 - o.foot.length), ' ' + o.foot + ' ')])
   const reach = p >= 1 ? Infinity : p * (cols + rows * 2)
   const html = (line: string[], y: number, ms: [string, [number, number]][]) => {

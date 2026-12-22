@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -59,6 +60,17 @@ func TestOptionValuesAcrossTheFleet(t *testing.T) {
 	}
 	if len(one) != 1 || len(one[0].Hosts) != 1 || one[0].Hosts[0].Value != "Europe/Madrid" {
 		t.Fatalf("one machine: %+v", one)
+	}
+	// An option's old name says the new one, and the other options keep their values.
+	names = []string{"services.resolved.domains", "time.timeZone"}
+	res, job, err = s.Jobs.OptionValues(ctx, names, []string{"pi"})
+	ok(t, err)
+	if res == nil {
+		wait(t, job)
+		res, _, _ = s.Jobs.OptionValues(ctx, names, []string{"pi"})
+	}
+	if len(res) != 2 || !strings.Contains(res[0].Hosts[0].Error, "services.resolved.settings.Resolve.Domains") || res[1].Hosts[0].Value != "Europe/Madrid" {
+		t.Fatalf("a renamed option next to another: %+v", res)
 	}
 	_, _, err = s.Jobs.OptionValues(ctx, []string{"services.<name>.enable"}, nil)
 	isErr(t, err, ErrInvalid)

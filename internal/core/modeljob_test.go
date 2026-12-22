@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -24,6 +25,7 @@ func fleetService(t *testing.T, fixtures string) *Service {
 	nix, _ := filepath.Abs("../../scripts/dev/fake-nix")
 	dir, _ := filepath.Abs(fixtures)
 	s.Jobs.Nix = nix
+	s.Jobs.Releases = releases(t)
 	t.Setenv("NIXMGR_FAKE_FIXTURES", dir)
 	lock, err := os.ReadFile("testdata/fleet/flake.lock")
 	if err != nil {
@@ -187,6 +189,74 @@ func TestNewerModelSkipsQueuedOlderOnes(t *testing.T) {
 	}
 	if m, j, _ := s.Jobs.Model(ctx, "working"); m == nil || j != nil {
 		t.Fatal("latest model not cached")
+	}
+}
+
+// The other machines are shown, so the job passes; it names the one that failed.
+func TestModelJobNamesTheMachinesThatFail(t *testing.T) {
+	s := fleetService(t, "testdata/fleet")
+	_, j, err := s.Jobs.Model(context.Background(), "working")
+	ok(t, err)
+	if info := wait(t, j); info.State != "passed" || !slices.Equal(info.Failed, []string{"oldbox"}) || !strings.HasSuffix(info.Output, "Evaluated 4 machine(s); failed: oldbox.\n") {
+		t.Fatalf("%s, failed %v:\n%s", info.State, info.Failed, info.Output)
+	}
+}
+
+// Some options of one machine do not wait for every machine to evaluate: they
+// take the next turn.
+func TestOptionValuesDoNotWaitForTheWholeFleet(t *testing.T) {
+	ctx := context.Background()
+	s := fleetService(t, "testdata/fleet")
+	countingNix(t, s)
+	_, fleet, err := s.Jobs.Model(ctx, "working")
+	ok(t, err)
+	for fleet.Info(false).State == "queued" {
+		time.Sleep(5 * time.Millisecond)
+	}
+	_, values, err := s.Jobs.OptionValues(ctx, []string{"time.timeZone"}, []string{"pi"})
+	ok(t, err)
+	v, f := wait(t, values), wait(t, fleet)
+	if v.State != "passed" || f.State != "passed" || !v.Finished.Before(f.Finished) {
+		t.Fatalf("values %s at %s, the fleet %s at %s", v.State, v.Finished, f.State, f.Finished)
+	}
+}
+
+// The last commit's view moves on too: a newer commit's evaluation skips the
+// older one still waiting. So do option values of an older working copy, but
+// not those of other options.
+func TestNewerRequestForTheSameViewSkipsTheQueuedOne(t *testing.T) {
+	ctx := context.Background()
+	s := fleetService(t, "testdata/fleet")
+	t.Setenv("NIXMGR_FAKE_DELAY", "0.2")
+	_, running, _ := s.Jobs.Model(ctx, "working")
+	for running.Info(false).State == "queued" {
+		time.Sleep(5 * time.Millisecond)
+	}
+	commit := func(content string) {
+		write(t, s.Repo, "a.nix", content)
+		ok(t, s.Stage(ctx, nil))
+		must[string](t)(s.Commit(ctx, "a", true))
+	}
+	commit("1\n")
+	_, older, _ := s.Jobs.Model(ctx, "head")
+	_, runningValues, _ := s.Jobs.OptionValues(ctx, []string{"time.timeZone"}, nil)
+	for runningValues.Info(false).State == "queued" {
+		time.Sleep(5 * time.Millisecond)
+	}
+	_, oldValues, _ := s.Jobs.OptionValues(ctx, []string{"services.openssh.enable"}, nil)
+	_, otherValues, _ := s.Jobs.OptionValues(ctx, []string{"networking.hostName"}, nil)
+	commit("2\n")
+	_, newer, _ := s.Jobs.Model(ctx, "head")
+	_, newValues, _ := s.Jobs.OptionValues(ctx, []string{"services.openssh.enable"}, nil)
+	for _, j := range []*Job{older, oldValues} {
+		if info := wait(t, j); info.State != "failed" || !strings.Contains(info.Output, "changed again") {
+			t.Fatalf("an outdated %s job ran: %+v", info.Kind, info)
+		}
+	}
+	for _, j := range []*Job{newer, otherValues, newValues} {
+		if info := wait(t, j); info.State != "passed" {
+			t.Fatalf("%s job: %+v", info.Kind, info)
+		}
 	}
 }
 
@@ -365,9 +435,16 @@ echo '{"ok":true}'
 	ok(t, js.evalJSON(ctx, "/src", map[string]string{"host": "pi", "pathsJSON": `[["a"]]`}, "{ flakeRef, host, pathsJSON }: { }", &out))
 	got := fileOf(t, calls)
 	want := `) { flakeRef = "path:/src?narHash=sha256-a%2Bb%2Fc%3D"; host = "pi"; pathsJSON = "[[\"a\"]]"; }` + "\n"
-	if !out.OK || strings.Contains(got, "--impure") || !strings.HasSuffix(got, want) {
+	if !out.OK || strings.Contains(got, "--impure") || strings.Contains(got, "--read-only") || !strings.HasSuffix(got, want) {
 		t.Fatalf("calls:\n%s\nwant the call to end with %s", got, want)
 	}
+	// Light mode writes no derivations: no check reuses them.
+	js.light.Store(true)
+	ok(t, js.evalJSON(ctx, "/src", nil, "{ flakeRef }: { }", &out))
+	if got := fileOf(t, calls); !strings.Contains(got, " eval --json --read-only --expr ") {
+		t.Fatalf("light mode calls:\n%s", got)
+	}
+	js.light.Store(false)
 	if err := js.evalJSON(ctx, "/src", nil, "unlocked", &out); err == nil || !strings.Contains(err.Error(), "run Lock") {
 		t.Fatalf("an input missing from flake.lock: %v", err)
 	}
@@ -400,6 +477,51 @@ func TestEvalIsPureWithRealNix(t *testing.T) {
 	err := js.evalJSON(ctx, src, nil, `{ flakeRef }: (builtins.getFlake flakeRef).leak`, &got)
 	if err == nil || !strings.Contains(err.Error(), "forbidden in pure eval") || strings.Contains(err.Error(), "AGE-SECRET") {
 		t.Fatalf("reading a file of the server: %v", err)
+	}
+}
+
+// With real Nix, in light mode: the fleet model has each machine's system and
+// derivation paths, the ones a normal evaluation gives, but none of its .drv
+// files were written to the store.
+func TestLightModelWritesNoDerivationsWithRealNix(t *testing.T) {
+	if os.Getenv("NIXMGR_NIX_TESTS") == "" {
+		t.Skip("needs real Nix and network access: set NIXMGR_NIX_TESTS=1")
+	}
+	ctx := context.Background()
+	s := NewService(newRepo(t))
+	if _, err := s.Repo.Seed(templates.Fleet); err != nil {
+		t.Fatal(err)
+	}
+	// A system of its own, so no other test has written its derivation.
+	def := fileText(t, s.Repo, "hosts/example/default.nix")
+	write(t, s.Repo, "hosts/example/default.nix", strings.Replace(def, "system.stateVersion",
+		fmt.Sprintf("environment.etc.read-only-test.text = %q;\n  system.stateVersion", t.Name()+time.Now().String()), 1))
+	if info := wait40(t, must[*Job](t)(s.Jobs.Submit(ctx, JobRequest{Kind: "lock"}))); info.State != "passed" {
+		t.Fatalf("lock: %s", info.Output)
+	}
+	ok(t, s.Jobs.SetLight(true))
+	_, j, err := s.Jobs.Model(ctx, "working")
+	ok(t, err)
+	wait40(t, j)
+	m := readyModel(t, s, "working")
+	i := slices.IndexFunc(m.Hosts, func(h Host) bool { return h.Name == "example" })
+	if m.Error != "" || i < 0 || m.Hosts[i].Error != "" {
+		t.Fatalf("model: %+v\n%s", m, j.Info(true).Output)
+	}
+	h := m.Hosts[i]
+	if !strings.HasSuffix(h.Toplevel, ".drv") || h.Detail == nil || !reportPath.MatchString(h.Detail.SystemPath) || h.Detail.SystemPath == "" {
+		t.Fatalf("example: toplevel %q, detail %+v", h.Toplevel, h.Detail)
+	}
+	if _, err := os.Stat(h.Toplevel); !os.IsNotExist(err) {
+		t.Fatalf("light mode wrote %s (%v)", h.Toplevel, err)
+	}
+	out, err := exec.Command("nix", "--extra-experimental-features", "nix-command flakes", "eval", "--raw",
+		"path:"+s.Repo.Dir+"#nixosConfigurations.example.config.system.build.toplevel").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != h.Detail.SystemPath {
+		t.Fatalf("a normal evaluation gives %s (%v), light mode %s", out, err, h.Detail.SystemPath)
+	}
+	if _, err := os.Stat(h.Toplevel); err != nil {
+		t.Fatalf("a normal evaluation wrote no %s: the derivation paths differ (%v)", h.Toplevel, err)
 	}
 }
 
@@ -832,4 +954,54 @@ func TestKeepModelMovesATreeEvaluatedAgain(t *testing.T) {
 	if _, ok := js.models["a"]; ok || len(js.models) != keepModels {
 		t.Fatalf("the oldest was not dropped: %v", js.modelOrder)
 	}
+}
+
+// The kernel kills an evaluation over the service's memory limit before nix
+// says a word. That is a failure: taken for a success, the machine had no
+// packages, and a fleet with no machines dropped the reports of them all.
+func TestAKilledNixIsAFailure(t *testing.T) {
+	ctx := context.Background()
+	service := func(t *testing.T, call string) *Service {
+		s := fleetService(t, "testdata/fleet")
+		s.Jobs.Nix = script(t, "nix", "#!/bin/sh\ncase \"$*\" in "+call+") kill -9 $$ ;; esac\nexec '"+s.Jobs.Nix+"' \"$@\"\n")
+		return s
+	}
+	killed := func(err string) bool { return strings.Contains(err, "signal: killed") }
+
+	t.Run("one machine", func(t *testing.T) {
+		s := service(t, `*"nixmgr:host"*'host = "pi";'*`)
+		m, j, err := s.Jobs.Model(ctx, "working")
+		if err != nil || m != nil {
+			t.Fatalf("%+v %v", m, err)
+		}
+		if info := wait(t, j); !slices.Contains(info.Failed, "pi") {
+			t.Errorf("the job names %v as failed", info.Failed)
+		}
+		m = readyModel(t, s, "working")
+		if i := slices.IndexFunc(m.Hosts, func(h Host) bool { return h.Name == "pi" }); !killed(m.Hosts[i].Error) || m.Hosts[0].Error != "" {
+			t.Errorf("pi: %q, homeserver: %q", m.Hosts[i].Error, m.Hosts[0].Error)
+		}
+	})
+	for name, call := range map[string]string{"the fleet": `*"nixmgr:discover"*`, "the hash": `*" hash path "*`} {
+		t.Run(name, func(t *testing.T) {
+			s := service(t, call)
+			c := commitAll(t, s.Repo, "first")
+			d := must[*Deployments](t)(OpenDeployments(t.TempDir(), s.Repo))
+			ok(t, d.Record(ReportIn{Host: "pi", Commit: c, Status: "done"}, time.Now()))
+			m := readyModel(t, s, "working")
+			if !killed(m.Error) {
+				t.Errorf("the model's error: %q", m.Error)
+			}
+			if ov := must[DeployOverview](t)(d.Overview(ctx, m, time.Now())); len(ov.Machines) != 1 || len(d.reports["pi"]) != 1 {
+				t.Errorf("pi's reports are gone: %+v", ov.Machines)
+			}
+		})
+	}
+	t.Run("a deployed system", func(t *testing.T) {
+		s := service(t, `*"eval --raw"*`)
+		c := commitAll(t, s.Repo, "first")
+		if e := waitSystems(t, s.Jobs, c, []string{"pi"}, 10*time.Second)["pi"]; !killed(e.Error) {
+			t.Errorf("%+v", e)
+		}
+	})
 }

@@ -60,10 +60,11 @@ func TestCustomisedFleetWithRealNix(t *testing.T) {
 	write(t, s.Repo, "hosts/example/home/pablo/custom.nix", "{ home.file.\"nixmgr-custom\".text = \"home custom.nix\"; }\n")
 
 	// ct: two NixOS defaults go, htop gets vim keys, a hand-written lua5_3 is replaced
-	// by lua5_4 of the same name (lua), and a new user gets a home.
+	// by lua5_4 of the same name (lua), packages under mkIf in the list are what the
+	// condition says, and a new user gets a home.
 	def := fileText(t, s.Repo, "hosts/ct/default.nix")
-	write(t, s.Repo, "hosts/ct/default.nix", strings.Replace(strings.Replace(def, "{ modulesPath, ... }:", "{ modulesPath, pkgs, ... }:", 1),
-		"system.stateVersion", "environment.systemPackages = [ pkgs.lua5_3 ];\n  system.stateVersion", 1))
+	write(t, s.Repo, "hosts/ct/default.nix", strings.Replace(strings.Replace(def, "{ modulesPath, ... }:", "{ modulesPath, lib, pkgs, ... }:", 1),
+		"system.stateVersion", "environment.systemPackages = [ pkgs.lua5_3 (lib.mkIf true pkgs.hello) (lib.mkIf false pkgs.cowsay) ];\n  system.stateVersion", 1))
 	if !strings.Contains(fileText(t, s.Repo, "hosts/ct/default.nix"), "pkgs.lua5_3") {
 		t.Fatalf("ct's default.nix did not take lua5_3:\n%s", def)
 	}
@@ -185,6 +186,8 @@ func TestCustomisedFleetWithRealNix(t *testing.T) {
 			expect(strings.HasPrefix(p.Version, "5.4") && slices.Equal(p.Files, []string{"hosts/ct/managed.json"}), "the model lists ct's lua as 5.4 from managed.json: "+p.Version+" "+strings.Join(p.Files, ","))
 		}
 	}
+	expect(slices.Contains(pkgNames(c.Packages), "hello") && !slices.ContainsFunc(slices.Concat(pkgNames(c.Packages), pkgNames(c.RemovedPackages)), func(n string) bool { return n == "cowsay" || n == "unknown" }),
+		"the model lists ct's package under mkIf true, and not the one under mkIf false")
 	expect(slices.Contains(pkgNames(c.Packages), "lua") && !slices.Contains(pkgNames(c.RemovedPackages), "lua"), "the model lists lua as installed on ct, not removed")
 
 	// Pushed, comin builds exactly what the check built and the console expects.

@@ -204,6 +204,9 @@ func gatedService(t *testing.T) (*Service, func()) {
 	t.Helper()
 	s := newService(t)
 	s.Jobs.Nix = script(t, "nix", gateNix)
+	// These tests are about the lanes: the held check's nix flake check keeps one evaluation slot,
+	// the fleet model the check queues gets the other (TestOneNixEvaluationAtATime has one).
+	s.Jobs.EvalJobs = 2
 	release := filepath.Join(t.TempDir(), "release")
 	t.Setenv("RELEASE", release)
 	t.Cleanup(func() { os.WriteFile(release, nil, 0o644) }) // never leave a worker waiting
@@ -515,13 +518,16 @@ func TestNixTimeoutKillsItsChildren(t *testing.T) {
 		start := time.Now()
 		err := run(ctx)
 		cancel()
-		if err == nil || time.Since(start) > 3*time.Second {
-			t.Fatalf("%s: returned %v after %s", name, err, time.Since(start))
+		if err == nil || !strings.Contains(err.Error(), "ran out of time") || time.Since(start) > 3*time.Second {
+			t.Fatalf("%s: returned %q after %s", name, err, time.Since(start))
 		}
 		child, err := os.ReadFile(pid)
 		ok(t, err)
-		if exec.Command("kill", "-0", strings.TrimSpace(string(child))).Run() == nil {
-			t.Fatalf("%s: the child of nix still runs", name)
+		// It is killed, but there until the kernel ran its end, at the lowest priority, and init collected it.
+		for end := time.Now().Add(5 * time.Second); exec.Command("kill", "-0", strings.TrimSpace(string(child))).Run() == nil; time.Sleep(50 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("%s: the child of nix still runs", name)
+			}
 		}
 	}
 }

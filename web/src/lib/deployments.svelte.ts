@@ -1,6 +1,6 @@
 // What the machines report after comin deploys, kept fresh while a view shows it.
 import { ApiError, api, type DeployOverview } from './api'
-import { pollInterval } from './deployments'
+import { mergeProgress, pollInterval } from './deployments'
 import { loadInsights } from './health.svelte'
 
 export const deploys = $state({
@@ -36,10 +36,29 @@ export function watchDeployments(): () => void {
   }
 }
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
 async function poll(g: number) {
   while (g === gen) {
     await loadDeployments()
-    if (g !== gen) return
-    await new Promise((r) => setTimeout(r, pollInterval(deploys.overview)))
+    const next = Date.now() + pollInterval(deploys.overview)
+    while (g === gen && Date.now() < next) {
+      if (!deploys.overview?.machines.some((m) => m.progress)) {
+        await sleep(next - Date.now())
+      } else {
+        await sleep(2_000)
+        if (g === gen && (await progressMoved())) break
+      }
+    }
+  }
+}
+
+/** Asks only how far the deployments under way are; true when the overview has to be asked for again. */
+async function progressMoved(): Promise<boolean> {
+  try {
+    const now = await api.deployProgress()
+    return !!deploys.overview && mergeProgress(deploys.overview, now)
+  } catch {
+    return false // the overview's own request, soon, says what is wrong
   }
 }

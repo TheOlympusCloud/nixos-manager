@@ -44,6 +44,7 @@ const (
 	// server may have been down, and the machines report again within a
 	// heartbeat (15 minutes).
 	silenceWarmup  = 20 * time.Minute
+	maxReportAge   = 90 * 24 * time.Hour // a report from longer ago comes from a clock that is wrong
 	behindAfter    = time.Hour
 	rolloutCommits = 12
 	defaultBranch  = "main" // comin's own default for a remote's main branch
@@ -55,7 +56,7 @@ var (
 	reportRef  = regexp.MustCompile(`^[\x21-\x7e]{0,200}$`)
 	reportGen  = regexp.MustCompile(`^[A-Za-z0-9-]{0,64}$`)
 	// eval: comin runs no command after an evaluation, so the report script asks it (comin status) whether one failed.
-	reportOK = map[string][]string{"deploy": {"done", "failed"}, "build": {"built", "already built", "failed"}, "eval": {"failed"}, "heartbeat": {""}}
+	reportOK = map[string][]string{"deploy": {"done", "failed"}, "build": {"built", "already built", "failed"}, "eval": {"failed"}, "heartbeat": {""}, "progress": progressSteps}
 	// A store path as readlink -f gives it: Nix's base-32 hash, then the name.
 	reportPath = regexp.MustCompile(`^(/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]{1,180})?$`)
 )
@@ -65,22 +66,40 @@ type ReportIn struct {
 	Host       string `json:"host"`
 	Commit     string `json:"commit"`
 	Ref        string `json:"ref"`
-	Phase      string `json:"phase"` // deploy (or empty, from older comin), build or eval
+	Phase      string `json:"phase"` // deploy (or empty, from older comin), build, eval, heartbeat or progress
 	Status     string `json:"status"`
 	Error      string `json:"error"`
 	Generation string `json:"generation"`
+	// At is when it happened, in Unix seconds: a report can wait on the machine
+	// until the server answers. 0 from older report scripts, and in heartbeats.
+	At int64 `json:"at"`
 	// What the machine runs (/run/current-system), booted (/run/booted-system)
-	// and boots next (the system profile); older report scripts send none.
+	// and boots next (its boot loader's default entry; "" when the script
+	// cannot tell); older report scripts send none, and read the system
+	// profile, which comin never sets.
 	Current string `json:"current"`
 	Booted  string `json:"booted"`
 	Profile string `json:"profile"`
 	Reboot  bool   `json:"reboot"` // the running kernel, initrd or kernel modules are not the booted ones
+	// Switched is the system comin last switched to on its main branch (its
+	// profile, system-profiles/comin); older report scripts send none.
+	Switched string `json:"switched"`
 	// SilentAfter is, in a heartbeat, how many hours the machine may go without
 	// reporting before it is flagged (fleet.deployReport.silentAfter); 0 never.
 	SilentAfter int `json:"silentAfter"`
+	// StalledAfter is, in a heartbeat, how many hours the machine may go
+	// without reporting its branch's last commit before it is stalled
+	// (fleet.deployReport.stalledAfter); 0 never, nil (older report scripts)
+	// defaultStalledAfter.
+	StalledAfter *int `json:"stalledAfter"`
 	// SendsClosure: its report script posts its closure when the reply asks
 	// (dependencies.go); older ones do not.
 	SendsClosure bool `json:"sendsClosure"`
+	// SendsProgress: in a heartbeat, its report module follows comin and
+	// reports how far a deployment is (phase progress); older ones do not.
+	SendsProgress bool `json:"sendsProgress"`
+	// Progress is, in a progress report, how far the step in Status is.
+	Progress *ProgressIn `json:"progress"`
 	// SharedToken is set by the server, never by the machine: it reported
 	// with the shared fleet token instead of its own.
 	SharedToken bool `json:"-"`
@@ -93,6 +112,8 @@ type SystemState struct {
 	Booted  string    `json:"booted,omitempty"`
 	Profile string    `json:"profile,omitempty"`
 	Reboot  bool      `json:"reboot"`
+	// Switched is what comin last switched to on its main branch.
+	Switched string `json:"switched,omitempty"`
 }
 
 // liveState is what a machine's reports of any kind say about it now.
@@ -104,11 +125,16 @@ type liveState struct {
 	System      *SystemState `json:"system,omitempty"`
 	// SendsClosure: its last report came from a script that sends closures.
 	SendsClosure bool `json:"sendsClosure,omitempty"`
+	// SendsProgress: its last heartbeat came from a module that sends progress.
+	SendsProgress bool `json:"sendsProgress,omitempty"`
+	// StalledAfter: hours, from its last heartbeat; nil when its script sends none.
+	StalledAfter *int `json:"stalledAfter,omitempty"`
 }
 
 // DeployReport is one report as stored.
 type DeployReport struct {
-	At         time.Time `json:"at"`
+	At         time.Time `json:"at"`               // when it happened, or when it arrived if the machine did not say
+	Arrived    time.Time `json:"arrived,omitzero"` // by this server's clock; zero in reports kept before it was
 	Commit     string    `json:"commit"`
 	Ref        string    `json:"ref,omitempty"`
 	Phase      string    `json:"phase"`
@@ -118,6 +144,31 @@ type DeployReport struct {
 }
 
 func (r DeployReport) failed() bool { return r.Status == "failed" }
+
+// arrived is when this server got the report, for what depends on its own clock.
+func (r DeployReport) arrived() time.Time {
+	if r.Arrived.IsZero() {
+		return r.At
+	}
+	return r.Arrived
+}
+
+// deployed: the machine runs the commit after it (a deployment, or a build
+// that left its system unchanged). "built" is not running yet: comin switches
+// (or waits for confirmation) after it, then reports.
+func (r DeployReport) deployed() bool { return r.Status == "done" || r.Status == "already built" }
+
+// nixError is an error Nix printed (error: Cannot build …, error: builder for
+// … failed with exit code 1), maybe in colour.
+var nixError = regexp.MustCompile(`(?m)^(?:\s|\x1b\[[0-9;]*m)*error:|builder failed|failed with exit code`)
+
+// cominCancelled says whether a failure's error is only comin cancelling the
+// command: it ends in Go's "context canceled", with no error from Nix before.
+// A build that fails while comin cancels it ends the same way, after Nix's error.
+func cominCancelled(e string) bool {
+	rest, ok := strings.CutSuffix(strings.TrimSpace(e), "context canceled")
+	return ok && !nixError.MatchString(rest)
+}
 
 // verb is what a failed report failed to do: evaluate, build or deploy.
 func (r DeployReport) verb() string {
@@ -151,6 +202,8 @@ type Deployments struct {
 	token   string                    // the shared token while it is accepted, else ""
 	reports map[string][]DeployReport // newest first
 	live    map[string]liveState
+	// progress is the deployments under way, by host; never written to disk.
+	progress map[string]Progress
 
 	closuresDir string
 	closures    map[string]*closureRecord // by host
@@ -162,7 +215,7 @@ type Deployments struct {
 func OpenDeployments(dataDir string, repo *Repo) (*Deployments, error) {
 	d := &Deployments{repo: repo, path: filepath.Join(dataDir, "deployments.json"), livePath: filepath.Join(dataDir, "heartbeats.json"),
 		keyPath: filepath.Join(dataDir, "report-key"), tokenPath: filepath.Join(dataDir, "deploy-token"), started: time.Now(),
-		reports: map[string][]DeployReport{}, live: map[string]liveState{}, closuresDir: filepath.Join(dataDir, "closures")}
+		reports: map[string][]DeployReport{}, live: map[string]liveState{}, progress: map[string]Progress{}, closuresDir: filepath.Join(dataDir, "closures")}
 	if err := d.loadClosures(); err != nil {
 		return nil, err
 	}
@@ -310,10 +363,14 @@ func (d *Deployments) Record(in ReportIn, now time.Time) error {
 		return errorf(ErrInvalid, "invalid ref or generation")
 	case len(in.Error) > 8192 || !utf8.ValidString(in.Error):
 		return errorf(ErrInvalid, "error must be UTF-8 text of at most 8 KiB")
-	case !reportPath.MatchString(in.Current) || !reportPath.MatchString(in.Booted) || !reportPath.MatchString(in.Profile):
-		return errorf(ErrInvalid, "current, booted and profile must be store paths")
+	case !reportPath.MatchString(in.Current) || !reportPath.MatchString(in.Booted) || !reportPath.MatchString(in.Profile) || !reportPath.MatchString(in.Switched):
+		return errorf(ErrInvalid, "current, booted, profile and switched must be store paths")
 	case in.SilentAfter < 0 || in.SilentAfter > maxSilentAfter:
 		return errorf(ErrInvalid, "silentAfter must be 0 to %d hours", maxSilentAfter)
+	case in.StalledAfter != nil && (*in.StalledAfter < 0 || *in.StalledAfter > maxSilentAfter):
+		return errorf(ErrInvalid, "stalledAfter must be 0 to %d hours", maxSilentAfter)
+	case in.Phase == "progress" && (in.Progress == nil || !in.Progress.valid()):
+		return errorf(ErrInvalid, "progress must be counts from 0 to %d and the name of a store path", maxProgressItems)
 	}
 	at := now.UTC().Truncate(time.Second)
 	d.mu.Lock()
@@ -323,17 +380,38 @@ func (d *Deployments) Record(in ReportIn, now time.Time) error {
 	if !known && !alive && d.machines() >= maxReporters {
 		return errorf(ErrInvalid, "already keeping reports of %d machines", maxReporters)
 	}
+	if in.Phase == "progress" {
+		if known || alive { // with the shared token, a machine could invent others
+			d.recordProgress(in, at)
+		}
+		return nil
+	}
+	// happened is the machine's own time, unless its clock cannot be right.
+	happened := at
+	if t := time.Unix(in.At, 0).UTC(); t.Before(at) && at.Sub(t) < maxReportAge {
+		happened = t
+	}
+	again := -1 // the report this one repeats
+	if !beat {
+		again = repeats(old, in)
+	}
 	l := oldLive
 	l.Seen, l.SharedToken, l.SendsClosure = at, in.SharedToken, in.SendsClosure
 	if beat {
-		l.Beat, l.SilentAfter = at, in.SilentAfter
+		l.Beat, l.SilentAfter, l.StalledAfter, l.SendsProgress = at, in.SilentAfter, in.StalledAfter, in.SendsProgress
 	}
-	if in.Current != "" {
-		l.System = &SystemState{At: at, Current: in.Current, Booted: in.Booted, Profile: in.Profile, Reboot: in.Reboot}
+	isCopy := again >= 0 && in.Status != "failed"
+	if in.Current != "" && !isCopy {
+		l.System = &SystemState{At: happened, Current: in.Current, Booted: in.Booted, Profile: in.Profile, Reboot: in.Reboot, Switched: in.Switched}
 	}
 	d.live[in.Host] = l
-	if !beat {
-		d.reports[in.Host] = append([]DeployReport{{At: at, Commit: in.Commit, Ref: in.Ref, Phase: in.Phase, Status: in.Status, Error: in.Error, Generation: in.Generation}}, old[:min(len(old), keepReports-1)]...)
+	store := !beat && !isCopy
+	if store {
+		rest := old
+		if again == 0 {
+			rest = old[1:] // comin tries a failed build again and again: its last failure is enough
+		}
+		d.reports[in.Host] = append([]DeployReport{{At: happened, Arrived: at, Commit: in.Commit, Ref: in.Ref, Phase: in.Phase, Status: in.Status, Error: in.Error, Generation: in.Generation}}, rest[:min(len(rest), keepReports-1)]...)
 	}
 	undo := func() {
 		if alive {
@@ -351,14 +429,33 @@ func (d *Deployments) Record(in ReportIn, now time.Time) error {
 		undo()
 		return err
 	}
-	if !beat {
+	if store {
 		if err := d.save(); err != nil {
 			undo()
 			d.saveLive() // best effort: back to what the files said before
 			return err
 		}
+		if d.reports[in.Host][0].ends() && d.progress[in.Host].Commit == in.Commit { // a newer commit's goes on
+			delete(d.progress, in.Host)
+		}
 	}
 	return nil
+}
+
+// repeats is the index in old, a machine's reports, of the one in says again,
+// -1 for none: the machine sends a report again when the answer to it is lost,
+// and comin tries a failed build again as the same generation. A failure only
+// repeats the last report: after another one it is news.
+func repeats(old []DeployReport, in ReportIn) int {
+	for i, r := range old {
+		if in.Generation == "" || r.Generation != in.Generation || r.Commit != in.Commit || i > 0 && in.Status == "failed" {
+			break
+		}
+		if r.Phase == in.Phase && r.Status == in.Status {
+			return i
+		}
+	}
+	return -1
 }
 
 // machines counts the machines anything is kept about; d.mu must be held.
@@ -429,8 +526,15 @@ type MachineDeployment struct {
 	Silent      bool `json:"silent"`
 	SilentAfter int  `json:"silentAfter"`
 	Heartbeats  bool `json:"heartbeats"` // it sends them
+	// StalledAfter is how many hours it may say nothing about its branch's
+	// last commit while it sends heartbeats before its state is stalled; 0 never.
+	StalledAfter int `json:"stalledAfter"`
 	// SharedToken: its last report used the shared fleet token, not its own.
 	SharedToken bool `json:"sharedToken,omitempty"`
+	// Progress is the deployment under way there; nil when there is none, or
+	// when its report module sends no progress (SendsProgress).
+	Progress      *Progress `json:"progress,omitempty"`
+	SendsProgress bool      `json:"sendsProgress"`
 	// System is what it last said it runs, boots and boots next.
 	System *SystemState `json:"system,omitempty"`
 	// Expected is the system Commit builds, as comin evaluates it; "" while
@@ -438,8 +542,8 @@ type MachineDeployment struct {
 	Expected string `json:"expected,omitempty"`
 	// Drift compares System with Expected: "" (the same, or no verdict yet),
 	// manual (it runs a system no deployment made: nixos-rebuild by hand, or a
-	// rollback) or unfinished (the deployed system is installed but does not
-	// run: a switch that stopped or failed partway).
+	// rollback), restart (the deployed system is installed and runs from the
+	// next boot) or unfinished (a switch that failed partway).
 	Drift  string `json:"drift,omitempty"`
 	inRepo bool   // Commit is in this working copy
 	// Branch is the main branch its comin follows (services.comin.remotes), or
@@ -522,6 +626,7 @@ func (d *Deployments) Overview(ctx context.Context, model *Model, now time.Time)
 			}
 		}
 	}
+	progress := d.Progress(now)
 	hosts := hostNames(model)
 	for h := range reports {
 		hosts = append(hosts, h)
@@ -559,6 +664,11 @@ func (d *Deployments) Overview(ctx context.Context, model *Model, now time.Time)
 		if t := tips[b.Testing]; t != "" && m.Target != "" && t != m.Target && d.repo.isAncestor(ctx, m.Target, t) {
 			m.Branch, m.Target = b.Testing, t // comin deploys a testing branch that is on top of the main one
 		}
+		for i := range m.Reports {
+			if r := &m.Reports[i]; r.failed() && d.superseded(ctx, *r, tips, refs, b.Main) {
+				r.Status = "superseded"
+			}
+		}
 		if len(m.Reports) > 0 {
 			m.LastSeen = m.Reports[0].At
 			if m.Reports[0].failed() {
@@ -570,9 +680,11 @@ func (d *Deployments) Overview(ctx context.Context, model *Model, now time.Time)
 			m.LastSeen = l.Seen
 		}
 		m.Heartbeats, m.SharedToken, m.System = !l.Beat.IsZero(), l.SharedToken && ov.SharedToken, l.System
-		// What it runs: the last deployment, or a build that left its system unchanged ("already built").
-		// "built" is not running yet: comin switches (or waits for confirmation) after it, then reports.
-		if i := slices.IndexFunc(m.Reports, func(r DeployReport) bool { return !r.failed() && r.Status != "built" }); i >= 0 {
+		m.SendsProgress = l.SendsProgress
+		if p, ok := progress[h]; ok {
+			m.Progress = &p
+		}
+		if i := slices.IndexFunc(m.Reports, DeployReport.deployed); i >= 0 {
 			m.Commit, m.DeployedAt = m.Reports[i].Commit, m.Reports[i].At
 		}
 		known := false // the commit is in this working copy
@@ -618,10 +730,44 @@ func (d *Deployments) Overview(ctx context.Context, model *Model, now time.Time)
 		}
 		m.Silent = m.SilentAfter > 0 && !m.LastSeen.IsZero() && (m.Heartbeats || m.State == "behind") &&
 			now.Sub(m.LastSeen) > time.Duration(m.SilentAfter)*time.Hour && now.Sub(d.started) > silenceWarmup
+		// comin may drop a commit (0.14 loses the one that cancelled a build): up, yet silent about its branch's last one.
+		m.StalledAfter = defaultStalledAfter
+		if l.StalledAfter != nil {
+			m.StalledAfter = *l.StalledAfter
+		}
+		deploying := m.Progress != nil && m.Progress.Commit == m.Target
+		if m.State == "behind" && !deploying && m.Heartbeats && !m.Silent && m.StalledAfter > 0 &&
+			!slices.ContainsFunc(m.Reports, func(r DeployReport) bool { return r.Commit == m.Target }) {
+			if at := d.repo.arrived(ctx, refs+m.Branch); !at.IsZero() && now.Sub(at) > time.Duration(m.StalledAfter)*time.Hour {
+				m.State = "stalled"
+			}
+		}
 		ov.Machines = append(ov.Machines, m)
 	}
 	d.drift(ctx, ov.Machines)
 	return ov, nil
+}
+
+// defaultStalledAfter is fleet.deployReport.stalledAfter's default, for report scripts that send none.
+const defaultStalledAfter = 3 // hours
+
+// superseded says whether a failed report is comin giving up a build or a
+// deployment for a newer commit: its error is only comin cancelling the
+// command (cancelled), and its branch (from its ref, <remote>/<branch>, else
+// main) already held a newer commit when the report came.
+func (d *Deployments) superseded(ctx context.Context, r DeployReport, tips map[string]string, refs, main string) bool {
+	if !cominCancelled(r.Error) {
+		return false
+	}
+	branch := main
+	if _, b, ok := strings.Cut(r.Ref, "/"); ok && tips[b] != "" {
+		branch = b
+	}
+	if tips[branch] == "" {
+		return false
+	}
+	n, since, err := d.repo.CommitsBetween(ctx, r.Commit, tips[branch], refs+branch)
+	return err == nil && n > 0 && !since.After(r.arrived())
 }
 
 // maxCulprits is how many commits a failed deployment names at most.
@@ -695,10 +841,17 @@ func (d *Deployments) drift(ctx context.Context, ms []MachineDeployment) {
 				continue
 			}
 		}
-		if m.System.Profile == e.Path {
-			m.Drift = "unfinished" // installed as the boot default, not switched to
-		} else {
+		// comin installed it for the next boot. Not every boot loader can be read: then nothing else was
+		// switched to since the machine started, or it could boot what someone installed by hand.
+		sys := m.System
+		installed := sys.Profile == e.Path || sys.Profile == "" && sys.Switched == e.Path && run == sys.Booted
+		switch f := m.Reports[0]; {
+		case !installed:
 			m.Drift = "manual"
+		case f.Phase == "deploy" && f.failed():
+			m.Drift = "unfinished"
+		default: // comin reports a switch only once it worked, so it was told to install only (operation = "boot"), or an older boot entry runs
+			m.Drift = "restart"
 		}
 	}
 }
@@ -753,6 +906,7 @@ func (d *Deployments) Forget(hosts ...string) error {
 			oldLive[h] = l
 			delete(d.live, h)
 		}
+		delete(d.progress, h)
 		if c, ok := d.closures[h]; ok {
 			oldClosures[h] = c
 			delete(d.closures, h)

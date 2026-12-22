@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -29,20 +28,30 @@ const (
 	keepChecks   = 1000 // passed trees remembered; the oldest are forgotten first
 )
 
-// Jobs runs Nix commands in four lanes, each one job at a time in submission
+// Jobs runs Nix commands in five lanes, each one job at a time in submission
 // order: checks, which build machines and can take long; the systems deployed
-// machines should run, for Deployments; installer ISOs (iso.go); and everything
-// else (the fleet model, search indexes, option values, lock and update), so
-// the fleet views never wait for the others. It keeps the jobs' output for the UI and
-// MCP, and remembers which staged trees passed a check, in checks.json once
-// PersistChecks has named it.
+// machines should run, for Deployments; installer ISOs (iso.go); option values,
+// often of one machine; and everything else (the fleet model, search indexes,
+// lock and update), so none queues behind the others' whole jobs. Their Nix
+// processes that evaluate still take turns, EvalJobs at a time (slot), to bound
+// memory: a machine of one job, then what another job waits for. It
+// keeps the jobs' output for the UI and MCP, and remembers which staged trees
+// passed a check, in checks.json once PersistChecks has named it.
 type Jobs struct {
 	Repo   *Repo
 	Nix    string // nix binary
 	Nixfmt string // nixfmt binary
-	// EvalJobs is how many machines the fleet model evaluates at once. Each is a
-	// whole NixOS evaluation, which can take a gigabyte of memory.
+	// EvalJobs is how many Nix processes that evaluate run at once, in every
+	// lane together (slot). Each machine is a whole NixOS evaluation, which can
+	// take a gigabyte of memory. Set it before the first job.
 	EvalJobs int
+	// Releases is the bucket of NixOS releases package search reads
+	// (NixOSReleases when ""); tests serve their own.
+	Releases string
+	// DiskPaths are where Nix and this server write: no Nix job is queued while
+	// one has less than MinFree bytes left (roomForNix).
+	DiskPaths []string
+	MinFree   uint64
 	// GCRoots is the folder where a check keeps each machine's last built system
 	// from Nix's garbage collector, so the binary cache can still serve it; ""
 	// keeps none.
@@ -51,6 +60,10 @@ type Jobs struct {
 	// touches without building them (checks.build = false): each machine
 	// builds itself when comin deploys it.
 	EvalOnly bool
+
+	statfs    func(path string) (free, total uint64, err error) // diskFree; tests replace it
+	slotsOnce sync.Once
+	slots     chan struct{} // one per Nix process that may evaluate now
 
 	light    atomic.Bool // light mode (light.go)
 	modePath string      // where SetLight saves it; "" keeps it in memory only
@@ -62,10 +75,11 @@ type Jobs struct {
 	passed       map[string]CheckPass // by tree
 	passedOrder  []string             // the passed trees, oldest first
 	checksPath   string               // "" keeps them in memory only
-	queue        chan *Job            // every kind but check and system
+	queue        chan *Job            // every kind without a lane of its own
 	checkQueue   chan *Job
 	systemQueue  chan *Job
 	isoQueue     chan *Job
+	valuesQueue  chan *Job
 	systems      map[string]SystemEval // by commit/host
 	systemOrder  []string
 	closures     map[string]closureEntry // by "from to" system paths
@@ -80,12 +94,13 @@ type Jobs struct {
 }
 
 func newJobs(repo *Repo) *Jobs {
-	j := &Jobs{Repo: repo, Nix: "nix", Nixfmt: "nixfmt", EvalJobs: min(2, runtime.NumCPU()), passed: map[string]CheckPass{}, models: map[string]*Model{}, indexes: map[string]any{}, indexErrs: map[string]error{},
-		queue: make(chan *Job, queueLength), checkQueue: make(chan *Job, queueLength), systemQueue: make(chan *Job, queueLength), isoQueue: make(chan *Job, queueLength), systems: map[string]SystemEval{}}
+	j := &Jobs{Repo: repo, Nix: "nix", Nixfmt: "nixfmt", EvalJobs: 1, DiskPaths: []string{"/nix/store"}, MinFree: DefaultMinFree, passed: map[string]CheckPass{}, models: map[string]*Model{}, indexes: map[string]any{}, indexErrs: map[string]error{},
+		queue: make(chan *Job, queueLength), checkQueue: make(chan *Job, queueLength), systemQueue: make(chan *Job, queueLength), isoQueue: make(chan *Job, queueLength), valuesQueue: make(chan *Job, queueLength), systems: map[string]SystemEval{}}
 	go j.worker(j.queue)
 	go j.worker(j.checkQueue)
 	go j.worker(j.systemQueue)
 	go j.worker(j.isoQueue)
+	go j.worker(j.valuesQueue)
 	return j
 }
 
@@ -129,6 +144,7 @@ type Job struct {
 	started  time.Time
 	finished time.Time
 	summary  *CheckSummary                     // a check's, once it ran
+	failed   []string                          // the configurations a fleet evaluation could not evaluate
 	result   []byte                            // an update-branch job's new flake.lock
 	changes  []InputChange                     // what a lock or update changed in flake.lock
 	do       func(context.Context, *Job) error // an iso job's work
@@ -150,6 +166,9 @@ type JobInfo struct {
 	Started  time.Time     `json:"started,omitzero"`
 	Finished time.Time     `json:"finished,omitzero"`
 	Summary  *CheckSummary `json:"summary,omitempty"`
+	// Failed are the machines and homes an evaluation of the fleet (kind model)
+	// could not evaluate: it passes with the others.
+	Failed []string `json:"failed,omitempty"`
 	// Changes are the flake inputs a lock or update changed, once it ran.
 	Changes []InputChange `json:"changes,omitempty"`
 	Output  string        `json:"output,omitempty"`
@@ -204,7 +223,7 @@ func (j *Job) Info(withOutput bool) JobInfo {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	info := JobInfo{ID: j.ID, Kind: j.Req.Kind, State: j.state, Targets: j.Req.Targets, Inputs: j.Req.Inputs, Host: j.Req.Host, Tree: j.tree, Commit: j.Req.Commit, Branch: j.Req.Branch,
-		Started: j.started, Finished: j.finished, Summary: j.summary, Changes: j.changes}
+		Started: j.started, Finished: j.finished, Summary: j.summary, Failed: j.failed, Changes: j.changes}
 	if info.Targets == nil {
 		info.Targets = []string{}
 	}
@@ -356,6 +375,9 @@ func (js *Jobs) enqueue(req JobRequest, tree, key string) (*Job, error) {
 
 // enqueueDo is enqueue for a job whose work is do; js.mu must be held.
 func (js *Jobs) enqueueDo(req JobRequest, tree, key string, do func(context.Context, *Job) error) (*Job, error) {
+	if err := js.roomForNix(); err != nil {
+		return nil, err
+	}
 	js.nextID++
 	job := newJob(fmt.Sprintf("j%d", js.nextID), req)
 	job.tree, job.key, job.do = tree, key, do
@@ -367,6 +389,8 @@ func (js *Jobs) enqueueDo(req JobRequest, tree, key string, do func(context.Cont
 		lane = js.systemQueue
 	case "iso":
 		lane = js.isoQueue
+	case "values":
+		lane = js.valuesQueue
 	}
 	select {
 	case lane <- job:
@@ -529,6 +553,11 @@ func (js *Jobs) nixArgs(args ...string) []string {
 // started are killed, and Wait returns even if a child keeps the output open.
 func (js *Jobs) nixCmd(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, js.Nix, args...)
+	// An evaluation keeps a core busy for minutes: the server and git, which answer
+	// the machines and the views, go first. The kernel lowers its disk priority with it.
+	if nice, err := exec.LookPath("nice"); err == nil && cmd.Err == nil {
+		cmd.Path, cmd.Args = nice, append([]string{"nice", "-n", "19"}, cmd.Args...)
+	}
 	ownGroup(cmd)
 	cmd.WaitDelay = 5 * time.Second
 	return cmd
@@ -625,7 +654,11 @@ func (js *Jobs) step(ctx context.Context, job *Job, dir string, args []string) e
 	cmd := js.nixCmd(ctx, args...)
 	cmd.Dir = dir
 	cmd.Stdout, cmd.Stderr = job, job
-	if err := cmd.Run(); err != nil {
+	run := js.runNix
+	if args[2] == "flake" && args[3] != "check" { // lock and update only read flake.nix's inputs: little memory
+		run = func(context.Context, *exec.Cmd) error { return cmd.Run() }
+	}
+	if err := run(ctx, cmd); err != nil {
 		if ctx.Err() != nil {
 			return stopped(ctx, "job")
 		}
@@ -653,6 +686,9 @@ func attrName(n string) string {
 // Targets lists the NixOS, home-manager and nix-darwin configurations of the
 // staged flake.
 func (js *Jobs) Targets(ctx context.Context) ([]Target, error) {
+	if err := js.roomForNix(); err != nil {
+		return nil, err
+	}
 	js.Repo.mu.Lock()
 	tree, err := js.Repo.stagedTree(ctx)
 	js.Repo.mu.Unlock()

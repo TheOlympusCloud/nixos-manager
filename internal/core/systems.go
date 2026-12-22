@@ -32,7 +32,8 @@ type SystemEval struct {
 // git+file://<working copy>?rev=<commit>, so self.rev and its friends are
 // the ones the machine sees. A commit never changes, so a result is kept;
 // a failure only for systemRetry. The results are also kept over a restart
-// (PersistEvaluations).
+// (PersistEvaluations). In light mode nothing is evaluated: the machines
+// evaluate their commits themselves, and only the systems known are returned.
 func (js *Jobs) ExpectedSystems(commit string, hosts []string) map[string]SystemEval {
 	out := map[string]SystemEval{}
 	if !reportSHA.MatchString(commit) {
@@ -51,7 +52,7 @@ func (js *Jobs) ExpectedSystems(commit string, hosts []string) map[string]System
 			missing = append(missing, h)
 		}
 	}
-	if len(missing) > 0 {
+	if len(missing) > 0 && !js.Light() {
 		js.enqueue(JobRequest{Kind: "system", Hosts: missing}, commit, "system:"+commit) // a full queue: the next request asks again
 	}
 	return out
@@ -100,6 +101,11 @@ func systemKey(commit, host string) string { return commit + "/" + host }
 
 // evalSystem prints one store path with nix eval --raw, or says why it cannot.
 func (js *Jobs) evalSystem(ctx context.Context, installable string) (path, failure string) {
+	release, err := js.slot(ctx)
+	if err != nil {
+		return "", fmt.Sprintf("stopped while another Nix evaluation ran: %v", err)
+	}
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	cmd := js.nixCmd(ctx, js.nixArgs("eval", "--raw", installable)...)
@@ -110,7 +116,7 @@ func (js *Jobs) evalSystem(ctx context.Context, installable string) (path, failu
 		if !errors.As(err, &ee) {
 			return "", fmt.Sprintf("cannot run nix (%v); is Nix installed?", err)
 		}
-		return "", tail(stderr.String(), 25)
+		return "", nixFailure(ctx, ee, stderr.String())
 	}
 	if p := strings.TrimSpace(stdout.String()); p != "" && reportPath.MatchString(p) {
 		return p, ""

@@ -154,7 +154,7 @@ export type Home = {
   managedPackages?: Record<string, string>
   error?: string | null
 }
-export type Input = { name: string; type: string; url: string; rev: string; lastModified: number }
+export type Input = { name: string; type: string; url: string; rev: string; lastModified: number; pinned?: string }
 export type Model = { tree: string; hosts: Host[]; homes: Home[]; inputs: Input[]; error?: string }
 export type ModelReply = { state: 'ready'; model: Model } | { state: 'computing'; job: string }
 
@@ -221,7 +221,14 @@ export type Insight = {
   /** A console route with more about it, e.g. #/deployments. */
   link?: string
 }
-export type InsightsReply = { state: 'ready'; insights: Insight[] } | { state: 'computing'; job: string }
+/** This server's own use of its host: free bytes where the Nix store and its data are (no Nix job runs under minFree), and memory (serviceMemory: with the Nix processes it runs). */
+export type ServerUse = {
+  disks: { path: string; free: number; total: number; error?: string }[]
+  minFree: number
+  memory: number
+  serviceMemory?: number
+}
+export type InsightsReply = ({ state: 'ready'; insights: Insight[] } | { state: 'computing'; job: string }) & { server?: ServerUse }
 
 /** An option's effective value on one machine. files: repo files that define it ("nixos" = NixOS or an input). */
 export type HostValue = { host: string; exists: boolean; value: unknown; files: string[]; type: string; error?: string }
@@ -469,6 +476,8 @@ export const api = {
   revokeToken: (id: string) => request<void>('DELETE', `/api/tokens/${encodeURIComponent(id)}`, {}),
 
   deployments: () => get<DeployOverview>('/api/deployments'),
+  /** The deployments under way, by machine. */
+  deployProgress: () => get<Record<string, DeployProgress>>('/api/deployments/progress'),
   /** One machine's own report token. */
   deployToken: (host: string) => get<{ token: string }>('/api/deployments/token', { host }).then((r) => r.token),
   /** New tokens for every machine: those with an old one stop reporting until they get the new one. */
@@ -621,18 +630,45 @@ export type FleetDeps = { hosts: FleetDepsHost[]; rows: DepRow[] }
 
 // ---- deployments (what comin reports from each machine) ----
 
-/** One report: comin deployed (phase deploy: done, failed) or built (phase build: built, already built, failed) a commit. */
+/**
+ * One report: comin deployed (phase deploy: done, failed) or built (phase build: built, already built, failed) a commit.
+ * superseded: a failure that was only comin cancelling it for a newer commit.
+ */
 export type DeployReport = { at: string; commit: string; ref?: string; phase: 'deploy' | 'build' | 'eval'; status: string; error?: string; generation?: string }
-/** never: no deployment reported; unknown: its commit is not in the working copy or not on the branch. */
-export type DeployState = 'current' | 'behind' | 'failed' | 'unknown' | 'never'
-/** What a machine last said it runs (/run/current-system), booted, and boots next (the system profile). */
-export type SystemState = { at: string; current: string; booted?: string; profile?: string; reboot: boolean }
+/**
+ * never: no deployment reported; unknown: its commit is not in the working copy or not on the branch;
+ * stalled: behind, sending heartbeats, but silent about the branch's last commit for stalledAfter hours.
+ */
+export type DeployState = 'current' | 'behind' | 'stalled' | 'failed' | 'unknown' | 'never'
+/** What a machine last said it runs (/run/current-system), booted, boots next (the boot loader's default) and comin last switched to. */
+export type SystemState = { at: string; current: string; booted?: string; profile?: string; switched?: string; reboot: boolean }
+/**
+ * A deployment under way: comin evaluates, builds, then switches (deploy). percent is of all three; built and fetched
+ * count what Nix has started, of what it announced; item is the last one it started to build.
+ */
+export type DeployProgress = {
+  commit: string
+  step: 'eval' | 'build' | 'deploy'
+  percent: number
+  built: number
+  toBuild: number
+  fetched: number
+  toFetch: number
+  item?: string
+  started: string
+  at: string
+}
 export type MachineDeployment = {
   host: string
   state: DeployState
+  progress?: DeployProgress
+  /** Its report module says how far a deployment is; an older one does not. */
+  sendsProgress?: boolean
   /** No report for more than silentAfter hours (0: never flagged), whatever the state. */
   silent: boolean
   silentAfter: number
+  /** Hours it may say nothing about its branch's last commit before it is stalled (0: never). */
+  stalledAfter: number
   /** It sends heartbeats (a report module from before them does not). */
   heartbeats: boolean
   /** Its last report used the shared fleet token, not its own. */
@@ -640,8 +676,8 @@ export type MachineDeployment = {
   system?: SystemState
   /** The system its commit builds, as comin evaluates it, once the console evaluated it. */
   expected?: string
-  /** manual: it runs a system no deployment made; unfinished: a switch stopped or failed partway. */
-  drift?: 'manual' | 'unfinished'
+  /** manual: it runs a system no deployment made; restart: the deployed system starts with the next boot; unfinished: a switch failed partway. */
+  drift?: 'manual' | 'restart' | 'unfinished'
   /** The main branch its comin follows, or its testing branch when that is on top of it. */
   branch: string
   /** The two branches its comin follows; testing is absent when its settings name none (or are unknown). */

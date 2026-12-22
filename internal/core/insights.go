@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"slices"
@@ -39,11 +40,12 @@ type Setting struct {
 
 var severityRank = map[string]int{"error": 0, "warning": 1, "info": 2}
 
-// Insights checks the evaluated fleet and what its machines deployed; origin is
-// the remote this console pushes to ("" for none), tip the last commit of the
-// branch comin deploys (nil when unknown), and now dates the flake inputs and
-// the deployments.
-func Insights(m *Model, deploys []MachineDeployment, origin string, tip *CommitCheck, now time.Time) []Insight {
+// Insights checks the evaluated fleet and what its machines deployed; remotes
+// are the remote this console pushes to, then the other addresses of its
+// repository set in Settings → Forgejo (nil for none), tip the last commit of
+// the branch comin deploys (nil when unknown), and now dates the flake inputs
+// and the deployments.
+func Insights(m *Model, deploys []MachineDeployment, remotes []string, tip *CommitCheck, now time.Time) []Insight {
 	out := []Insight{}
 	add := func(in Insight) { // only when some machine is affected
 		if len(in.Hosts) > 0 {
@@ -128,7 +130,11 @@ func Insights(m *Model, deploys []MachineDeployment, origin string, tip *CommitC
 		case days > 30:
 			sev = "info"
 		}
-		if sev != "" {
+		if sev != "" && in.Pinned != "" {
+			out = append(out, Insight{ID: "input-old:" + in.Name, Severity: "info", Hosts: []string{},
+				Title:  fmt.Sprintf("%s is %d days old", in.Name, days),
+				Detail: fmt.Sprintf("flake.nix holds it at %s, so an update changes nothing. Look for a newer release, and name it in flake.nix.", in.Pinned)})
+		} else if sev != "" {
 			out = append(out, Insight{ID: "input-old:" + in.Name, Severity: sev, Hosts: []string{},
 				Title:  fmt.Sprintf("%s is %d days old", in.Name, days),
 				Detail: "Updating brings security fixes and new versions; check the result before committing.",
@@ -150,7 +156,7 @@ func Insights(m *Model, deploys []MachineDeployment, origin string, tip *CommitC
 	out = append(out, inputEOL(m.Inputs, healthy, now)...)
 	out = append(out, deployInsights(m, deploys, now)...)
 	out = append(out, reportInsights(healthy)...)
-	out = append(out, cominInsights(healthy, origin)...)
+	out = append(out, cominInsights(healthy, deploys, remotes)...)
 	out = append(out, tipInsights(tip)...)
 	slices.SortStableFunc(out, func(a, b Insight) int {
 		if d := severityRank[a.Severity] - severityRank[b.Severity]; d != 0 {
@@ -161,6 +167,11 @@ func Insights(m *Model, deploys []MachineDeployment, origin string, tip *CommitC
 	return out
 }
 
+// fileName is a name in systemPackages that is a file, not a package: what
+// makeDesktopItem (papercut-client.desktop) or writeText (printers.conf) make.
+// "unknown" is a package whose name host.nix could not read.
+var fileName = regexp.MustCompile(`\.[A-Za-z]+$|^unknown$`)
+
 // missingPackages finds repository packages that every healthy machine has but one.
 func missingPackages(healthy []Host) []Insight {
 	if len(healthy) < 3 {
@@ -169,7 +180,7 @@ func missingPackages(healthy []Host) []Insight {
 	count := map[string]int{}
 	for _, h := range healthy {
 		for _, p := range h.Packages {
-			if slices.ContainsFunc(p.Files, func(f string) bool { return f != "nixos" }) {
+			if !fileName.MatchString(p.Name) && slices.ContainsFunc(p.Files, func(f string) bool { return f != "nixos" }) {
 				count[p.Name]++
 			}
 		}
@@ -279,24 +290,76 @@ func inputEOL(inputs []Input, healthy []Host, now time.Time) []Insight {
 	return out
 }
 
-// cominInsights: a push only deploys machines whose comin pulls the repository this console pushes to.
-func cominInsights(healthy []Host, origin string) []Insight {
+// cominInsights: a push only deploys machines whose comin pulls the repository
+// this console pushes to: remotes[0], or another address of it (remotes[1:],
+// Settings → Forgejo). A comin remote that names the same owner and repository
+// on another address (an IP here, a name there) is that repository once the
+// machines pulling it deploy commits this working copy has, and none it lacks.
+func cominInsights(healthy []Host, deploys []MachineDeployment, remotes []string) []Insight {
 	off, other := []string{}, []string{}
 	var elsewhere string
-	o, err := ParseRemote(origin)
-	known := err == nil && o.Kind != "local"
+	var ours []RemoteURL
+	for i, r := range remotes {
+		u, err := ParseRemote(r)
+		if err != nil || u.Kind == "local" {
+			if i == 0 {
+				break // no remote to compare with
+			}
+			continue
+		}
+		ours = append(ours, u)
+	}
+	same := func(r string) bool {
+		return slices.ContainsFunc(ours, func(o RemoteURL) bool { return sameRepo(r, o) })
+	}
+	alias := func(r string) (string, bool) { // the address's key, when it names our owner/repo elsewhere
+		u, err := ParseRemote(r)
+		if err != nil || len(ours) == 0 || ownerRepo(u.Path) != ownerRepo(ours[0].Path) {
+			return "", false
+		}
+		return strings.ToLower(u.Host + "/" + u.Path), true
+	}
+	type proof struct{ has, lacks int }
+	proofs := map[string]*proof{}
+	for _, h := range healthy {
+		i := slices.IndexFunc(deploys, func(d MachineDeployment) bool { return d.Host == h.Name })
+		if !h.Checks.Comin || i < 0 || deploys[i].Commit == "" {
+			continue
+		}
+		for _, r := range h.Checks.CominRemotes {
+			if k, ok := alias(r); ok && !same(r) {
+				if proofs[k] == nil {
+					proofs[k] = &proof{}
+				}
+				if deploys[i].inRepo {
+					proofs[k].has++
+				} else {
+					proofs[k].lacks++
+				}
+			}
+		}
+	}
+	// Machines on another repository, and on our owner/repo at an address nothing proves yet, each with the first such remote.
+	var elsewhereHosts, unproven []string
+	var maybe string
 	for _, h := range healthy {
 		if !h.Checks.Comin {
 			off = append(off, h.Name)
 			continue
 		}
-		if !known || len(h.Checks.CominRemotes) == 0 {
+		if len(ours) == 0 || len(h.Checks.CominRemotes) == 0 {
 			continue
 		}
-		if !slices.ContainsFunc(h.Checks.CominRemotes, func(r string) bool { return sameRepo(r, o) }) {
+		if !slices.ContainsFunc(h.Checks.CominRemotes, func(r string) bool {
+			k, ok := alias(r)
+			return same(r) || ok && proofs[k] != nil && proofs[k].has > 0 && proofs[k].lacks == 0
+		}) {
 			other = append(other, h.Name)
-			if elsewhere == "" {
-				elsewhere = h.Checks.CominRemotes[0]
+			r := h.Checks.CominRemotes[0]
+			if _, ok := alias(r); ok {
+				unproven, maybe = append(unproven, h.Name), cmp.Or(maybe, r)
+			} else {
+				elsewhereHosts, elsewhere = append(elsewhereHosts, h.Name), cmp.Or(elsewhere, r)
 			}
 		}
 	}
@@ -307,11 +370,28 @@ func cominInsights(healthy []Host, origin string) []Insight {
 			Detail: "comin is off on them, so they change only when someone runs nixos-rebuild there. Turn on services.comin with the Forgejo repository as its remote (the starter fleet does it in modules/common.nix)."})
 	}
 	if len(other) > 0 {
+		deploy := func(hs []string) string { return map[bool]string{true: "deploys", false: "deploy"}[len(hs) == 1] }
+		var detail []string
+		if len(elsewhereHosts) > 0 {
+			detail = append(detail, fmt.Sprintf("%s %s from %s, not from the repository this console pushes to, so changes made here never reach them. Point services.comin.remotes at the Forgejo repository.",
+				list(elsewhereHosts), deploy(elsewhereHosts), elsewhere))
+		}
+		if len(unproven) > 0 {
+			detail = append(detail, fmt.Sprintf("%s %s from %s: the same owner and repository as %s, the remote this console pushes to, at another address, but nothing shows it is the same repository yet (no commit this console has was deployed from it, or one it lacks was). If it is, add the address in Settings → Forgejo, under other addresses of this repository. If not, changes made here never reach them: point services.comin.remotes at the Forgejo repository.",
+				list(unproven), deploy(unproven), maybe, remotes[0]))
+		}
 		out = append(out, Insight{ID: "comin-other-repo", Severity: "warning", Hosts: other,
 			Title:  "comin pulls another repository",
-			Detail: fmt.Sprintf("These machines deploy from %s, not from the repository this console pushes to, so changes made here never reach them. Point services.comin.remotes at the Forgejo repository.", elsewhere)})
+			Detail: strings.Join(detail, " ")})
 	}
 	return out
+}
+
+// ownerRepo is owner/repo, the last two parts of a repository's path, also
+// behind a web server's sub-path (https://host/git/owner/repo).
+func ownerRepo(p string) string {
+	parts := strings.Split(p, "/")
+	return strings.ToLower(strings.Join(parts[max(len(parts)-2, 0):], "/"))
 }
 
 // tipInsights flag the last commit of the branch comin deploys until it
@@ -364,7 +444,7 @@ func reportInsights(hosts []Host) []Insight {
 	if len(old) > 0 {
 		out = append(out, Insight{ID: "report-module-old", Severity: "warning", Hosts: old, Link: "#/deployments",
 			Title:  fmt.Sprintf("%s %s an older deployment report module", list(old), map[bool]string{true: "loads", false: "load"}[len(old) == 1]),
-			Detail: "It does not send what Nix said when a build fails, nor report a commit comin cannot evaluate, which then looks like a machine that is behind. Update the report module, then commit and push it: comin deploys it on every machine."})
+			Detail: "It reads what the machine boots next from a profile comin never sets, so Deployments may show a system it will not boot, and the oldest copies send neither what Nix said when a build fails nor the commits comin cannot evaluate. Update the report module, then commit and push it: comin deploys it on every machine."})
 	}
 	if len(none) > 0 {
 		out = append(out, Insight{ID: "report-module-missing", Severity: "warning", Hosts: none, Link: "#/deployments",
@@ -392,12 +472,39 @@ func list(xs []string) string {
 	return strings.Join(xs[:len(xs)-1], ", ") + " and " + xs[len(xs)-1]
 }
 
+// stalledDetail says what a stalled machine needs.
+func stalledDetail(d MachineDeployment) string {
+	return fmt.Sprintf("%s sends heartbeats, but for over %d hours has reported nothing about %.7s, the last commit of %s: no build, no deployment, no failure. It still runs %.7s. comin may have dropped the commit, as comin does with one that arrives while it builds an older one. Restart comin on %s (systemctl restart comin), or push a new commit.",
+		d.Host, d.StalledAfter, d.Target, d.Branch, d.Commit, d.Host)
+}
+
+// causeLine is the line of a failure's log that says what failed; the build's own output comes before it.
+var causeLine = regexp.MustCompile(`^\s*error:.*\S|units failed:|^Activation script snippet `)
+
+// failureCause is the line of a failure's error that says what failed, or its
+// last one, comin's own message.
+func failureCause(err string) string {
+	return strings.TrimSpace(FailureLog(strings.TrimSpace(err), 1))
+}
+
+// FailureLog is n lines of a failure's log, from a few before the one that says
+// what failed, or the last ones when none does.
+func FailureLog(log string, n int) string {
+	lines := strings.Split(strings.TrimRight(log, "\n"), "\n")
+	from := len(lines) - n
+	if cause := slices.IndexFunc(lines, causeLine.MatchString); cause >= 0 {
+		from = min(from, cause-n/4)
+	}
+	from = max(0, from)
+	return strings.Join(lines[from:min(len(lines), from+n)], "\n")
+}
+
 // deployInsights flags fleet machines whose last deployment failed, that lag
 // behind their branch, that stopped reporting, or that report without
 // heartbeats.
 func deployInsights(m *Model, deploys []MachineDeployment, now time.Time) []Insight {
 	var out []Insight
-	var behind, silent, never, legacy, shared, manual, unfinished, reboot []string
+	var behind, silent, never, legacy, shared, manual, unfinished, restart, reboot, older []string
 	reporting := false
 	for _, d := range deploys {
 		reporting = reporting || len(d.Reports) > 0
@@ -418,9 +525,14 @@ func deployInsights(m *Model, deploys []MachineDeployment, now time.Time) []Insi
 			manual = append(manual, d.Host)
 		case "unfinished":
 			unfinished = append(unfinished, d.Host)
+		case "restart":
+			restart = append(restart, d.Host)
 		}
 		if d.System != nil && d.System.Reboot {
 			reboot = append(reboot, d.Host)
+		}
+		if s := d.System; s != nil && s.Profile != "" && s.Switched != "" && s.Profile != s.Switched {
+			older = append(older, d.Host)
 		}
 		switch {
 		case d.State == "failed" && d.Failure != nil:
@@ -430,7 +542,7 @@ func deployInsights(m *Model, deploys []MachineDeployment, now time.Time) []Insi
 			if d.Commit != "" {
 				runs = fmt.Sprintf("It still runs %.7s.", d.Commit)
 			}
-			msg, _, more := strings.Cut(strings.TrimSpace(f.Error), "\n") // the rest is on Deployments
+			msg, more := failureCause(f.Error), strings.Contains(strings.TrimSpace(f.Error), "\n") // the rest is on Deployments
 			if len(msg) > 240 {
 				msg, more = strings.ToValidUTF8(msg[:240], ""), true
 			}
@@ -443,7 +555,11 @@ func deployInsights(m *Model, deploys []MachineDeployment, now time.Time) []Insi
 			out = append(out, Insight{ID: "deploy-failed:" + d.Host, Severity: "error", Hosts: []string{d.Host}, Link: "#/deployments",
 				Title:  fmt.Sprintf("%s failed to %s %.7s", d.Host, what, f.Commit),
 				Detail: fmt.Sprintf("%s %s Deployments shows the error; journalctl -u comin on the machine has the whole log.", msg, runs)})
-		case d.State == "behind" && !d.Silent && now.Sub(d.BehindSince) > behindAfter: // silent says why it is behind
+		case d.State == "stalled":
+			out = append(out, Insight{ID: "deploy-stalled:" + d.Host, Severity: "warning", Hosts: []string{d.Host}, Link: "#/deployments",
+				Title:  fmt.Sprintf("comin on %s did not pick up %.7s", d.Host, d.Target),
+				Detail: stalledDetail(d)})
+		case d.State == "behind" && !d.Silent && d.Progress == nil && now.Sub(d.BehindSince) > behindAfter: // silent says why it is behind
 			behind = append(behind, d.Host)
 		case d.State == "never" && d.LastSeen.IsZero():
 			never = append(never, d.Host)
@@ -473,12 +589,28 @@ func deployInsights(m *Model, deploys []MachineDeployment, now time.Time) []Insi
 	if len(unfinished) > 0 {
 		out = append(out, Insight{ID: "drift-unfinished", Severity: "warning", Hosts: unfinished, Link: "#/deployments",
 			Title:  fmt.Sprintf("%s did not finish switching", list(unfinished)),
-			Detail: "What runs is not what its deployed commit builds, but comin got it there: a switch stopped or failed partway (a service that did not start, say), or the new system is installed and waits for a reboot. journalctl -u comin on the machine says why."})
+			Detail: "What runs is not what its deployed commit builds, but comin got it there: a switch failed partway (a service that did not start, say). journalctl -u comin on the machine says why."})
+	}
+	if len(restart) > 0 {
+		out = append(out, Insight{ID: "restart-pending", Severity: "info", Hosts: restart, Link: "#/deployments",
+			Title:  fmt.Sprintf("%s %s the deployed system after a restart", list(restart), runs(restart)),
+			Detail: "The deployment worked: its system is installed and starts with the next boot. comin only installs there (operation = \"boot\"), or the machine was started with another boot entry."})
 	}
 	if len(reboot) > 0 {
 		out = append(out, Insight{ID: "reboot-pending", Severity: "info", Hosts: reboot, Link: "#/deployments",
 			Title:  fmt.Sprintf("%s %s a reboot", list(reboot), map[bool]string{true: "needs", false: "need"}[len(reboot) == 1]),
 			Detail: "A deployment changed the kernel, its modules or the initrd, which only a reboot loads: until then the machine runs the old kernel."})
+	}
+	if len(older) > 0 {
+		boots := ""
+		for _, d := range deploys {
+			if slices.Contains(older, d.Host) {
+				boots += fmt.Sprintf(" %s boots %s.", d.Host, d.System.Profile)
+			}
+		}
+		out = append(out, Insight{ID: "boot-older", Severity: "warning", Hosts: older, Link: "#/deployments",
+			Title:  fmt.Sprintf("%s will boot an older system", list(older)),
+			Detail: "Its boot loader's default entry is not the system comin last switched to: someone ran nixos-rebuild switch or boot there after comin, or rolled back. After a reboot it runs that system until comin deploys a commit that changes it." + boots + " To boot comin's system instead, run /nix/var/nix/profiles/system-profiles/comin/bin/switch-to-configuration boot there as root."})
 	}
 	if len(shared) > 0 {
 		out = append(out, Insight{ID: "deploy-shared-token", Severity: "warning", Hosts: shared, Link: "#/deployments",
