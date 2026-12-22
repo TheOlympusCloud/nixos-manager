@@ -523,8 +523,11 @@ func TestNixTimeoutKillsItsChildren(t *testing.T) {
 		}
 		child, err := os.ReadFile(pid)
 		ok(t, err)
-		if exec.Command("kill", "-0", strings.TrimSpace(string(child))).Run() == nil {
-			t.Fatalf("%s: the child of nix still runs", name)
+		// It is killed, but there until the kernel ran its end, at the lowest priority, and init collected it.
+		for end := time.Now().Add(5 * time.Second); exec.Command("kill", "-0", strings.TrimSpace(string(child))).Run() == nil; time.Sleep(50 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("%s: the child of nix still runs", name)
+			}
 		}
 	}
 }
