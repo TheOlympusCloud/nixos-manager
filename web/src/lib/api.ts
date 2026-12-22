@@ -154,7 +154,7 @@ export type Home = {
   managedPackages?: Record<string, string>
   error?: string | null
 }
-export type Input = { name: string; type: string; url: string; rev: string; lastModified: number }
+export type Input = { name: string; type: string; url: string; rev: string; lastModified: number; pinned?: string }
 export type Model = { tree: string; hosts: Host[]; homes: Home[]; inputs: Input[]; error?: string }
 export type ModelReply = { state: 'ready'; model: Model } | { state: 'computing'; job: string }
 

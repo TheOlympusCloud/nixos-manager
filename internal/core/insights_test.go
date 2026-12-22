@@ -42,6 +42,7 @@ func TestInsights(t *testing.T) {
 			{Name: "nixpkgs", LastModified: now.Unix() - 75*day},
 			{Name: "home-manager", LastModified: now.Unix() - 40*day},
 			{Name: "comin", LastModified: now.Unix() - 3*day},
+			{Name: "lanzaboote", Pinned: "v1.2.0", LastModified: now.Unix() - 86*day},
 		},
 	}
 	got := Insights(m, nil, nil, nil, now)
@@ -59,6 +60,7 @@ func TestInsights(t *testing.T) {
 		"no-store-optimise":      "info",
 		"input-old:nixpkgs":      "warning",
 		"input-old:home-manager": "info",
+		"input-old:lanzaboote":   "info",
 		"not-managed":            "info",
 		"managed-old":            "warning",
 		"missing-package:htop":   "info",
@@ -94,6 +96,10 @@ func TestInsights(t *testing.T) {
 	}
 	if in := byID["no-auto-gc"]; len(in.Hosts) != 1 || in.Hosts[0] != "pi" || len(in.Fix.Settings) != 3 {
 		t.Errorf("gc insight should only list pi (server and laptop collect garbage) and set gc fully: %+v", in)
+	}
+	// An update of an input flake.nix pins to a release gives the same revision.
+	if in := byID["input-old:lanzaboote"]; in.Fix != nil || !strings.Contains(in.Detail, "v1.2.0") {
+		t.Errorf("a pinned input: %+v", in)
 	}
 	if in := byID["input-old:nixpkgs"]; in.Fix == nil || in.Fix.UpdateInput != "nixpkgs" {
 		t.Errorf("an old input should offer an update: %+v", in)

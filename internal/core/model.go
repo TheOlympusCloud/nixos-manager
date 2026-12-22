@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -206,6 +207,8 @@ type Input struct {
 	URL          string `json:"url"`
 	Rev          string `json:"rev"`
 	LastModified int64  `json:"lastModified"`
+	// Pinned is the release or revision flake.nix names for it, which an update does not change; "" for a branch.
+	Pinned string `json:"pinned,omitempty"`
 }
 
 type lockRef struct {
@@ -242,6 +245,17 @@ func (l lockRef) url() string {
 	return l.URL
 }
 
+// releaseRef is a version that names a release (v1.2.0, 0.4.1-rc1), not a branch (nixos-26.05).
+var releaseRef = regexp.MustCompile(`^v?[0-9]+(\.[0-9]+)+([-+.][0-9A-Za-z.-]+)?$`)
+
+// pinned is the tag or revision an input is held at, "" when it follows a branch.
+func (l lockRef) pinned() string {
+	if tag, ok := strings.CutPrefix(l.Ref, "refs/tags/"); ok || releaseRef.MatchString(l.Ref) {
+		return tag
+	}
+	return l.Rev[:min(7, len(l.Rev))]
+}
+
 // parseInputs lists the root flake's own inputs from flake.lock. Inputs that
 // follow another input (an array in the lock) are skipped.
 func parseInputs(lock []byte) ([]Input, error) {
@@ -263,7 +277,7 @@ func parseInputs(lock []byte) ([]Input, error) {
 		if url == "" {
 			url = n.Locked.url()
 		}
-		inputs = append(inputs, Input{Name: name, Type: n.Locked.Type, URL: url, Rev: n.Locked.Rev, LastModified: n.Locked.LastModified})
+		inputs = append(inputs, Input{Name: name, Type: n.Locked.Type, URL: url, Rev: n.Locked.Rev, LastModified: n.Locked.LastModified, Pinned: n.Original.pinned()})
 	}
 	sort.Slice(inputs, func(i, j int) bool { return inputs[i].Name < inputs[j].Name })
 	return inputs, nil

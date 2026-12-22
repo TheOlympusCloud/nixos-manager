@@ -32,7 +32,7 @@
     const m = /^github:([^/]+)\/([^/]+)(?:\/(.+))?$/.exec(i.url)
     return m ? { repo: `https://github.com/${m[1]}/${m[2]}`, ref: m[3] ?? '' } : null
   }
-  const ageClass = (i: Input) => (!i.lastModified ? '' : days(i.lastModified) > 60 ? 'old' : days(i.lastModified) > 30 ? 'aging' : '')
+  const ageClass = (i: Input) => (!i.lastModified || i.pinned ? '' : days(i.lastModified) > 60 ? 'old' : days(i.lastModified) > 30 ? 'aging' : '')
 
   let copied = $state('')
   async function copy(rev: string) {
@@ -137,7 +137,8 @@
                     {/if}
                   </td>
                   <td class="act">
-                    <button class="small" onclick={() => update([i.name])} disabled={running} title="nix flake update {i.name}">Update</button>
+                    {#if i.pinned}<span class="muted small" title="An update changes nothing: name another release in flake.nix">held at {i.pinned}</span>
+                    {:else}<button class="small" onclick={() => update([i.name])} disabled={running} title="nix flake update {i.name}">Update</button>{/if}
                   </td>
                 </tr>
               {/each}

@@ -444,7 +444,25 @@ func (js *Jobs) runModel(ctx context.Context, job *Job) error {
 	wg.Wait()
 	m.Hosts, m.Homes = hosts, homes
 	slices.SortFunc(m.Hosts, func(a, b Host) int { return strings.Compare(a.Name, b.Name) })
-	fmt.Fprintf(job, "Evaluated %d machine(s).\n", len(m.Hosts))
+	var failed []string
+	for _, h := range m.Hosts {
+		if h.Error != "" {
+			failed = append(failed, h.Name)
+		}
+	}
+	for _, h := range m.Homes {
+		if h.Error != "" {
+			failed = append(failed, HomePrefix+h.Name)
+		}
+	}
+	job.mu.Lock()
+	job.failed = failed
+	job.mu.Unlock()
+	if len(failed) > 0 {
+		fmt.Fprintf(job, "Evaluated %d machine(s); failed: %s.\n", len(m.Hosts), list(failed))
+	} else {
+		fmt.Fprintf(job, "Evaluated %d machine(s).\n", len(m.Hosts))
+	}
 	return nil
 }
 

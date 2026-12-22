@@ -192,6 +192,16 @@ func TestNewerModelSkipsQueuedOlderOnes(t *testing.T) {
 	}
 }
 
+// The other machines are shown, so the job passes; it names the one that failed.
+func TestModelJobNamesTheMachinesThatFail(t *testing.T) {
+	s := fleetService(t, "testdata/fleet")
+	_, j, err := s.Jobs.Model(context.Background(), "working")
+	ok(t, err)
+	if info := wait(t, j); info.State != "passed" || !slices.Equal(info.Failed, []string{"oldbox"}) || !strings.HasSuffix(info.Output, "Evaluated 4 machine(s); failed: oldbox.\n") {
+		t.Fatalf("%s, failed %v:\n%s", info.State, info.Failed, info.Output)
+	}
+}
+
 // Some options of one machine do not wait for every machine to evaluate: they
 // take the next turn.
 func TestOptionValuesDoNotWaitForTheWholeFleet(t *testing.T) {

@@ -144,6 +144,7 @@ type Job struct {
 	started  time.Time
 	finished time.Time
 	summary  *CheckSummary                     // a check's, once it ran
+	failed   []string                          // the configurations a fleet evaluation could not evaluate
 	result   []byte                            // an update-branch job's new flake.lock
 	changes  []InputChange                     // what a lock or update changed in flake.lock
 	do       func(context.Context, *Job) error // an iso job's work
@@ -165,6 +166,9 @@ type JobInfo struct {
 	Started  time.Time     `json:"started,omitzero"`
 	Finished time.Time     `json:"finished,omitzero"`
 	Summary  *CheckSummary `json:"summary,omitempty"`
+	// Failed are the machines and homes an evaluation of the fleet (kind model)
+	// could not evaluate: it passes with the others.
+	Failed []string `json:"failed,omitempty"`
 	// Changes are the flake inputs a lock or update changed, once it ran.
 	Changes []InputChange `json:"changes,omitempty"`
 	Output  string        `json:"output,omitempty"`
@@ -219,7 +223,7 @@ func (j *Job) Info(withOutput bool) JobInfo {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	info := JobInfo{ID: j.ID, Kind: j.Req.Kind, State: j.state, Targets: j.Req.Targets, Inputs: j.Req.Inputs, Host: j.Req.Host, Tree: j.tree, Commit: j.Req.Commit, Branch: j.Req.Branch,
-		Started: j.started, Finished: j.finished, Summary: j.summary, Changes: j.changes}
+		Started: j.started, Finished: j.finished, Summary: j.summary, Failed: j.failed, Changes: j.changes}
 	if info.Targets == nil {
 		info.Targets = []string{}
 	}

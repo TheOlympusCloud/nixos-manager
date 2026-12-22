@@ -130,7 +130,11 @@ func Insights(m *Model, deploys []MachineDeployment, remotes []string, tip *Comm
 		case days > 30:
 			sev = "info"
 		}
-		if sev != "" {
+		if sev != "" && in.Pinned != "" {
+			out = append(out, Insight{ID: "input-old:" + in.Name, Severity: "info", Hosts: []string{},
+				Title:  fmt.Sprintf("%s is %d days old", in.Name, days),
+				Detail: fmt.Sprintf("flake.nix holds it at %s, so an update changes nothing. Look for a newer release, and name it in flake.nix.", in.Pinned)})
+		} else if sev != "" {
 			out = append(out, Insight{ID: "input-old:" + in.Name, Severity: sev, Hosts: []string{},
 				Title:  fmt.Sprintf("%s is %d days old", in.Name, days),
 				Detail: "Updating brings security fixes and new versions; check the result before committing.",

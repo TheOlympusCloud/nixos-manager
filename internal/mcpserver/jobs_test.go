@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,11 +23,14 @@ import (
 )
 
 // slowNix is a nix whose flake check takes $CHECK_SECONDS and whose
-// evaluations take $EVAL_SECONDS, for a flake without machines. With $PIDFILE,
-// a check leaves the sleeping child's pid there.
+// evaluations take $EVAL_SECONDS, for a flake without machines, or with
+// $MACHINE, which does not evaluate. With $PIDFILE, a check leaves the sleeping
+// child's pid there.
 const slowNix = `#!/bin/sh
 case "$*" in *" hash path "*) echo sha256-fake; exit ;; esac
-case "$*" in *"eval --json"*) sleep "${EVAL_SECONDS:-0}"; echo '{"nixos":[],"home":[],"darwin":[]}'; exit ;; esac
+case "$*" in *"eval --json"*) sleep "${EVAL_SECONDS:-0}"
+  case "$*" in *nixmgr:host*) echo "error: broken" >&2; exit 1 ;; esac
+  echo '{"nixos":['"${MACHINE:+\"$MACHINE\"}"'],"home":[],"darwin":[]}'; exit ;; esac
 case "$*" in *"flake check"*)
   sleep "${CHECK_SECONDS:-0}" &
   [ -n "$PIDFILE" ] && echo $! > "$PIDFILE"
@@ -108,12 +112,13 @@ func TestRunCheckAnswersAfterWait(t *testing.T) {
 // while it runs; called again once get_job says it passed, it answers.
 func TestModelToolAnswersAgainOnceTheJobPassed(t *testing.T) {
 	cs, _ := slowSession(t)
-	t.Setenv("EVAL_SECONDS", "2")
+	t.Setenv("EVAL_SECONDS", "1")
+	t.Setenv("MACHINE", "oldbox")
 	var p pending
 	if res := call(t, cs, "fleet_overview", map[string]any{"wait": 0}, &p); res.IsError || p.ID == "" || p.Kind != "model" || !strings.Contains(p.Next, "fleet_overview again") {
 		t.Fatalf("while it evaluates: %s", text(res))
 	}
-	if job := pollJob(t, cs, p.ID); job.State != "passed" {
+	if job := pollJob(t, cs, p.ID); job.State != "passed" || !slices.Equal(job.Failed, []string{"oldbox"}) {
 		t.Fatalf("the evaluation: %+v", job)
 	}
 	var ov struct {

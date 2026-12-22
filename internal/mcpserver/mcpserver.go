@@ -82,6 +82,7 @@ type jobOut struct {
 	Kind    string             `json:"kind" jsonschema:"check, lock, update, model (the fleet's evaluation), packages or options (a search index), values (option values), system, iso or update-branch"`
 	State   string             `json:"state" jsonschema:"queued or running (call get_job with id until it ends), passed, failed or cancelled"`
 	Summary *core.CheckSummary `json:"summary,omitempty" jsonschema:"for a check: the machines it compared, built, only evaluated (evaluatedOnly: checks.build = false) or failed, and what Nix built and downloaded"`
+	Failed  []string           `json:"failed,omitempty" jsonschema:"for model: the machines and homes (home:<name>) that do not evaluate; the job passes with the others"`
 	Result  *jobResult         `json:"result,omitempty" jsonschema:"what the job produced, once it passed: for flake_lock and flake_update, the inputs it changed in flake.lock"`
 	Output  string             `json:"output" jsonschema:"the end of the command output"`
 }
@@ -176,7 +177,7 @@ func waitJob(ctx context.Context, j *core.Job, until time.Time) jobOut {
 	if len(info.Output) > outputTail {
 		info.Output = "[…]\n" + info.Output[len(info.Output)-outputTail:]
 	}
-	out := jobOut{ID: info.ID, Kind: info.Kind, State: info.State, Summary: info.Summary, Output: info.Output}
+	out := jobOut{ID: info.ID, Kind: info.Kind, State: info.State, Summary: info.Summary, Failed: info.Failed, Output: info.Output}
 	if info.State == "passed" && info.Changes != nil {
 		out.Result = &jobResult{info.Changes}
 	}
@@ -814,7 +815,7 @@ func New(svc *core.Service, version string, scope auth.Scope, maxWait time.Durat
 		}
 		return waitJob(ctx, j, s.until(in.Wait)), nil
 	})
-	tool(s, "get_job", "Where a job stands: its state (queued, running, passed, failed or cancelled), a check's summary, what a lock or update changed (result.inputs), and the end of its output. Waits at most wait seconds for a queued or running job to end. Once the job has ended, call again a tool that answered {id, kind, state, next}: it answers at once. The server keeps its last jobs, none from before a restart.", func(ctx context.Context, in struct {
+	tool(s, "get_job", "Where a job stands: its state (queued, running, passed, failed or cancelled), a check's summary, the machines an evaluation of the fleet could not evaluate (failed; it passes with the others), what a lock or update changed (result.inputs), and the end of its output. Waits at most wait seconds for a queued or running job to end. Once the job has ended, call again a tool that answered {id, kind, state, next}: it answers at once. The server keeps its last jobs, none from before a restart.", func(ctx context.Context, in struct {
 		ID string `json:"id"`
 		waitIn
 	}) (jobOut, error) {
