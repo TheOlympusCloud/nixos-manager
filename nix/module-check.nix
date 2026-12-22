@@ -63,6 +63,10 @@ let
     systemd.services.nixos-manager.serviceConfig.MemoryMax = "4G";
     systemd.services.nixos-manager-gc.enable = false;
   };
+  deployed = machine {
+    options.services.comin.enable = lib.mkEnableOption "a stand-in for comin's module";
+    config.services.comin.enable = true;
+  };
   warns = m: lib.any (lib.hasInfix "checks build nothing") m.config.warnings;
   inherit (system) config;
   service = config.systemd.services.nixos-manager;
@@ -125,6 +129,9 @@ let
     "the server reads where the update writes" =
       service.environment.NIXMGR_SELF_UPDATE == "/run/${update.serviceConfig.RuntimeDirectory}";
     "the update survives the switch it makes" = !update.restartIfChanged;
+    "no update from the web page where comin deploys" = lib.any (
+      a: !a.assertion && lib.hasInfix "comin" a.message
+    ) deployed.config.assertions;
     "no update service unless asked" =
       !(own.config.systemd.services ? nixos-manager-update)
       && !(own.config.systemd.paths ? nixos-manager-update)

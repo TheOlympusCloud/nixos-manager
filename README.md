@@ -1724,7 +1724,8 @@ The banner then says so, and Settings → Version shows the end of the log
   `services.nixos-manager.selfUpdate.flake`. Its input must be named
   `nixos-manager`.
 - With Docker, or on a machine comin deploys, there is a banner but no button:
-  build the new image, or update the fleet's `nixos-manager` input. An image
+  build the new image, or update the fleet's `nixos-manager` input. (The option
+  is refused where comin is on, since comin would switch it back.) An image
   built without `--build-arg VERSION=$(git rev-parse --short HEAD)` does not
   know its commit, so it shows no banner either.
 

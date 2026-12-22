@@ -199,6 +199,10 @@ in
         assertion = lib.hasPrefix "/var/lib/" cfg.dataDir;
         message = "services.nixos-manager.dataDir must be under /var/lib (it is the service's StateDirectory).";
       }
+      {
+        assertion = !(cfg.selfUpdate.enable && config.services.comin.enable or false);
+        message = "services.nixos-manager.selfUpdate is not for a host that comin deploys: comin would switch it back. Update the repository's nixos-manager input instead.";
+      }
     ];
     warnings = lib.optional (cache.enable && !cfg.checks.build) (
       "services.nixos-manager.binaryCache is on but checks.build is false: checks build nothing, "
