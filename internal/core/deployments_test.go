@@ -58,6 +58,69 @@ func TestDeploymentReportsAreValidatedAndKept(t *testing.T) {
 	}
 }
 
+// A report says when it happened, which can be long before it arrives, and one
+// sent twice (the machine gave up waiting for the answer) is kept once.
+func TestReportsKeepTheirTimeAndNoCopies(t *testing.T) {
+	d := must[*Deployments](t)(OpenDeployments(t.TempDir(), newRepo(t)))
+	now := time.Date(2026, 12, 21, 23, 0, 0, 0, time.UTC)
+	report := func(phase, status, gen, e string, at, arrives time.Time) {
+		t.Helper()
+		in := ReportIn{Host: "pi", Commit: sha('a'), Phase: phase, Status: status, Generation: gen, Error: e, Current: "/nix/store/" + strings.Repeat("a", 32) + "-nixos"}
+		if !at.IsZero() {
+			in.At = at.Unix()
+		}
+		ok(t, d.Record(in, arrives))
+	}
+	kept := func() string {
+		out := []string{}
+		for _, r := range d.reports["pi"] {
+			out = append(out, r.Status+" "+r.Generation+" "+r.At.Format("15:04")+" "+r.Error)
+		}
+		return strings.Join(out, "|")
+	}
+	is := func(want string) {
+		t.Helper()
+		if got := kept(); got != want {
+			t.Fatalf("kept %q\nwant %q", got, want)
+		}
+	}
+	built, done := now.Add(-13*time.Minute), now.Add(-12*time.Minute)
+	report("build", "built", "g1", "", built, now.Add(-12*time.Minute))
+	report("build", "built", "g1", "", built, now.Add(-7*time.Minute))
+	report("build", "built", "g1", "", time.Time{}, now.Add(-3*time.Minute)) // an older script
+	report("deploy", "done", "g1", "", done, now)
+	report("build", "built", "g1", "", built, now) // the copy arrives after the deployment
+	report("deploy", "done", "g1", "", done, now)
+	is("done g1 22:48 |built g1 22:47 ")
+	if l := d.live["pi"]; !l.Seen.Equal(now) || !l.System.At.Equal(done) {
+		t.Fatalf("seen %s, system of %s", l.Seen, l.System.At)
+	}
+
+	// comin tries a failed build again, the same generation, every 30 seconds: the last try is kept.
+	report("build", "failed", "g2", "no network", now, now)
+	report("build", "failed", "g2", "error: builder failed", now.Add(time.Minute), now.Add(time.Minute))
+	is("failed g2 23:01 error: builder failed|done g1 22:48 |built g1 22:47 ")
+	report("build", "built", "g2", "", now.Add(2*time.Minute), now.Add(2*time.Minute))
+	report("deploy", "failed", "g2", "", now.Add(3*time.Minute), now.Add(3*time.Minute))
+	is("failed g2 23:03 |built g2 23:02 |failed g2 23:01 error: builder failed|done g1 22:48 |built g1 22:47 ")
+
+	// A clock that is wrong is not believed.
+	late := now.Add(10 * time.Minute)
+	report("deploy", "done", "g3", "", late.Add(time.Hour), late)
+	report("deploy", "done", "g4", "", time.Unix(1000, 0), late)
+	for i, r := range d.reports["pi"][:2] {
+		if !r.At.Equal(late) {
+			t.Errorf("report %d: %s, want when it arrived", i, r.At)
+		}
+	}
+	// Without a generation nothing says it is the same deployment.
+	report("deploy", "done", "", "", late, late)
+	report("deploy", "done", "", "", late, late)
+	if n := len(d.reports["pi"]); n != 9 {
+		t.Errorf("%d reports", n)
+	}
+}
+
 // Each machine has its own report token, derived from a key only the server
 // knows; a token is only good for the machine it was made for.
 func TestHostTokensAndMachineCap(t *testing.T) {

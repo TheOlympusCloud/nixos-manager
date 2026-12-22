@@ -82,7 +82,7 @@ func (r DeployReport) ends() bool { return r.Status != "built" }
 
 // recordProgress keeps a valid progress report; d.mu must be held.
 func (d *Deployments) recordProgress(in ReportIn, at time.Time) {
-	if rs := d.reports[in.Host]; len(rs) > 0 && rs[0].ends() && rs[0].Generation == in.Generation && at.Sub(rs[0].At) < progressLate {
+	if rs := d.reports[in.Host]; len(rs) > 0 && rs[0].ends() && rs[0].Generation == in.Generation && at.Sub(d.live[in.Host].Seen) < progressLate {
 		return
 	}
 	p := Progress{ProgressIn: *in.Progress, Commit: in.Commit, Generation: in.Generation, Step: in.Status, Percent: percent(in.Status, *in.Progress), Started: at, At: at}

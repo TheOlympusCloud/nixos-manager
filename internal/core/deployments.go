@@ -44,6 +44,7 @@ const (
 	// server may have been down, and the machines report again within a
 	// heartbeat (15 minutes).
 	silenceWarmup  = 20 * time.Minute
+	maxReportAge   = 90 * 24 * time.Hour // a report from longer ago comes from a clock that is wrong
 	behindAfter    = time.Hour
 	rolloutCommits = 12
 	defaultBranch  = "main" // comin's own default for a remote's main branch
@@ -69,6 +70,9 @@ type ReportIn struct {
 	Status     string `json:"status"`
 	Error      string `json:"error"`
 	Generation string `json:"generation"`
+	// At is when it happened, in Unix seconds: a report can wait on the machine
+	// until the server answers. 0 from older report scripts, and in heartbeats.
+	At int64 `json:"at"`
 	// What the machine runs (/run/current-system), booted (/run/booted-system)
 	// and boots next (its boot loader's default entry; "" when the script
 	// cannot tell); older report scripts send none, and read the system
@@ -129,7 +133,7 @@ type liveState struct {
 
 // DeployReport is one report as stored.
 type DeployReport struct {
-	At         time.Time `json:"at"`
+	At         time.Time `json:"at"` // when it happened, or when it arrived if the machine did not say
 	Commit     string    `json:"commit"`
 	Ref        string    `json:"ref,omitempty"`
 	Phase      string    `json:"phase"`
@@ -373,17 +377,32 @@ func (d *Deployments) Record(in ReportIn, now time.Time) error {
 		}
 		return nil
 	}
+	// happened is the machine's own time, unless its clock cannot be right.
+	happened := at
+	if t := time.Unix(in.At, 0).UTC(); t.Before(at) && at.Sub(t) < maxReportAge {
+		happened = t
+	}
+	again := -1 // the report this one repeats
+	if !beat {
+		again = repeats(old, in)
+	}
 	l := oldLive
 	l.Seen, l.SharedToken, l.SendsClosure = at, in.SharedToken, in.SendsClosure
 	if beat {
 		l.Beat, l.SilentAfter, l.StalledAfter, l.SendsProgress = at, in.SilentAfter, in.StalledAfter, in.SendsProgress
 	}
-	if in.Current != "" {
-		l.System = &SystemState{At: at, Current: in.Current, Booted: in.Booted, Profile: in.Profile, Reboot: in.Reboot, Switched: in.Switched}
+	isCopy := again >= 0 && in.Status != "failed"
+	if in.Current != "" && !isCopy {
+		l.System = &SystemState{At: happened, Current: in.Current, Booted: in.Booted, Profile: in.Profile, Reboot: in.Reboot, Switched: in.Switched}
 	}
 	d.live[in.Host] = l
-	if !beat {
-		d.reports[in.Host] = append([]DeployReport{{At: at, Commit: in.Commit, Ref: in.Ref, Phase: in.Phase, Status: in.Status, Error: in.Error, Generation: in.Generation}}, old[:min(len(old), keepReports-1)]...)
+	store := !beat && !isCopy
+	if store {
+		rest := old
+		if again == 0 {
+			rest = old[1:] // comin tries a failed build again and again: its last failure is enough
+		}
+		d.reports[in.Host] = append([]DeployReport{{At: happened, Commit: in.Commit, Ref: in.Ref, Phase: in.Phase, Status: in.Status, Error: in.Error, Generation: in.Generation}}, rest[:min(len(rest), keepReports-1)]...)
 	}
 	undo := func() {
 		if alive {
@@ -401,7 +420,7 @@ func (d *Deployments) Record(in ReportIn, now time.Time) error {
 		undo()
 		return err
 	}
-	if !beat {
+	if store {
 		if err := d.save(); err != nil {
 			undo()
 			d.saveLive() // best effort: back to what the files said before
@@ -412,6 +431,22 @@ func (d *Deployments) Record(in ReportIn, now time.Time) error {
 		}
 	}
 	return nil
+}
+
+// repeats is the index in old, a machine's reports, of the one in says again,
+// -1 for none: the machine sends a report again when the answer to it is lost,
+// and comin tries a failed build again as the same generation. A failure only
+// repeats the last report: after another one it is news.
+func repeats(old []DeployReport, in ReportIn) int {
+	for i, r := range old {
+		if in.Generation == "" || r.Generation != in.Generation || r.Commit != in.Commit || i > 0 && in.Status == "failed" {
+			break
+		}
+		if r.Phase == in.Phase && r.Status == in.Status {
+			return i
+		}
+	}
+	return -1
 }
 
 // machines counts the machines anything is kept about; d.mu must be held.
