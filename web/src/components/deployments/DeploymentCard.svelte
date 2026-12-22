@@ -47,7 +47,7 @@
       <p class="muted small"><span class="mono">{short(m.progress.commit)}</span> · {stepText(m.progress)} · started {ago(m.progress.started)}</p>
     {:else if !m.failure}<p class="muted small state">{stateDetail(m)}</p>{/if}
     {#if m.silent}<p class="small state warn-line" role="status">{silenceDetail(m)}</p>{/if}
-    {#if m.drift}<p class="small state warn-line" role="status">{driftDetail(m)}</p>{/if}
+    {#if m.drift}<p class="small state {m.drift === 'restart' ? 'muted' : 'warn-line'}" role="status">{driftDetail(m)}</p>{/if}
     {#if m.system?.reboot}<p class="muted small state">A reboot is pending: a deployment changed the kernel, its modules or the initrd, which only a reboot loads.</p>{/if}
     {#if m.failure}
       <div

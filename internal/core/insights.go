@@ -478,12 +478,15 @@ func stalledDetail(d MachineDeployment) string {
 		d.Host, d.StalledAfter, d.Target, d.Branch, d.Commit, d.Host)
 }
 
+// causeLine is the line of a failure's log that says what failed; the build's own output comes before it.
+var causeLine = regexp.MustCompile(`^\s*error:.*\S|units( that)? failed:`)
+
 // deployInsights flags fleet machines whose last deployment failed, that lag
 // behind their branch, that stopped reporting, or that report without
 // heartbeats.
 func deployInsights(m *Model, deploys []MachineDeployment, now time.Time) []Insight {
 	var out []Insight
-	var behind, silent, never, legacy, shared, manual, unfinished, reboot, older []string
+	var behind, silent, never, legacy, shared, manual, unfinished, restart, reboot, older []string
 	reporting := false
 	for _, d := range deploys {
 		reporting = reporting || len(d.Reports) > 0
@@ -504,6 +507,8 @@ func deployInsights(m *Model, deploys []MachineDeployment, now time.Time) []Insi
 			manual = append(manual, d.Host)
 		case "unfinished":
 			unfinished = append(unfinished, d.Host)
+		case "restart":
+			restart = append(restart, d.Host)
 		}
 		if d.System != nil && d.System.Reboot {
 			reboot = append(reboot, d.Host)
@@ -519,7 +524,8 @@ func deployInsights(m *Model, deploys []MachineDeployment, now time.Time) []Insi
 			if d.Commit != "" {
 				runs = fmt.Sprintf("It still runs %.7s.", d.Commit)
 			}
-			msg, _, more := strings.Cut(strings.TrimSpace(f.Error), "\n") // the rest is on Deployments
+			lines := strings.Split(strings.TrimSpace(f.Error), "\n")
+			msg, more := lines[max(0, slices.IndexFunc(lines, causeLine.MatchString))], len(lines) > 1 // the rest is on Deployments
 			if len(msg) > 240 {
 				msg, more = strings.ToValidUTF8(msg[:240], ""), true
 			}
@@ -566,7 +572,12 @@ func deployInsights(m *Model, deploys []MachineDeployment, now time.Time) []Insi
 	if len(unfinished) > 0 {
 		out = append(out, Insight{ID: "drift-unfinished", Severity: "warning", Hosts: unfinished, Link: "#/deployments",
 			Title:  fmt.Sprintf("%s did not finish switching", list(unfinished)),
-			Detail: "What runs is not what its deployed commit builds, but comin got it there: a switch stopped or failed partway (a service that did not start, say), or the new system is installed and waits for a reboot. journalctl -u comin on the machine says why."})
+			Detail: "What runs is not what its deployed commit builds, but comin got it there: a switch failed partway (a service that did not start, say). journalctl -u comin on the machine says why."})
+	}
+	if len(restart) > 0 {
+		out = append(out, Insight{ID: "restart-pending", Severity: "info", Hosts: restart, Link: "#/deployments",
+			Title:  fmt.Sprintf("%s %s the deployed system after a restart", list(restart), runs(restart)),
+			Detail: "The deployment worked: its system is installed and starts with the next boot. comin only installs there (operation = \"boot\"), or the machine was started with another boot entry."})
 	}
 	if len(reboot) > 0 {
 		out = append(out, Insight{ID: "reboot-pending", Severity: "info", Hosts: reboot, Link: "#/deployments",

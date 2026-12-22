@@ -533,8 +533,8 @@ type MachineDeployment struct {
 	Expected string `json:"expected,omitempty"`
 	// Drift compares System with Expected: "" (the same, or no verdict yet),
 	// manual (it runs a system no deployment made: nixos-rebuild by hand, or a
-	// rollback) or unfinished (the deployed system is installed but does not
-	// run: a switch that stopped or failed partway).
+	// rollback), restart (the deployed system is installed and runs from the
+	// next boot) or unfinished (a switch that failed partway).
 	Drift  string `json:"drift,omitempty"`
 	inRepo bool   // Commit is in this working copy
 	// Branch is the main branch its comin follows (services.comin.remotes), or
@@ -832,10 +832,17 @@ func (d *Deployments) drift(ctx context.Context, ms []MachineDeployment) {
 				continue
 			}
 		}
-		if m.System.Profile == e.Path {
-			m.Drift = "unfinished" // installed as the boot default, not switched to
-		} else {
+		// comin installed it for the next boot. Not every boot loader can be read: then nothing else was
+		// switched to since the machine started, or it could boot what someone installed by hand.
+		sys := m.System
+		installed := sys.Profile == e.Path || sys.Profile == "" && sys.Switched == e.Path && run == sys.Booted
+		switch f := m.Reports[0]; {
+		case !installed:
 			m.Drift = "manual"
+		case f.Phase == "deploy" && f.failed():
+			m.Drift = "unfinished"
+		default: // comin reports a switch only once it worked, so it was told to install only (operation = "boot"), or an older boot entry runs
+			m.Drift = "restart"
 		}
 	}
 }

@@ -117,6 +117,7 @@ describe('deployments', () => {
       'Runs a system that no deployment made: not what c3abcde builds, and not what it boots into from comin. Someone ran nixos-rebuild there, or rolled back; the next commit that changes it replaces it.',
     )
     expect(driftDetail(m('pi', { drift: 'unfinished', commit: 'c3abcdef' }))).toMatch(/^Did not finish switching/)
+    expect(driftDetail(m('pi', { drift: 'restart', commit: 'c3abcdef' }))).toMatch(/^c3abcde is installed and runs from the next start/)
     expect(driftDetail(m('pi'))).toBe('')
   })
 

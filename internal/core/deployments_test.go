@@ -703,7 +703,7 @@ func TestDrift(t *testing.T) {
 	d := must[*Deployments](t)(OpenDeployments(t.TempDir(), r))
 	src := &fakeSystems{paths: map[string]string{}, asked: map[string][]string{}}
 	d.Systems = src
-	hosts := []string{"same", "manual", "boot", "partway", "switching", "stale", "pending", "elsewhere", "old"}
+	hosts := []string{"same", "manual", "boot", "partway", "switching", "stale", "pending", "elsewhere", "old", "bootonly", "byhand", "halfway"}
 	e := func(c, h string) string { return storePath(map[bool]byte{true: '1', false: '2'}[c == c1], h) } // what h builds at c
 	for _, h := range hosts {
 		for _, c := range []string{c1, c2} {
@@ -726,6 +726,11 @@ func TestDrift(t *testing.T) {
 	rec(time.Hour, deploy("manual", c2, e(c2, "manual"), e(c2, "manual")))
 	rec(time.Minute, ReportIn{Host: "manual", Phase: "heartbeat", Current: other, Profile: other}) // nixos-rebuild switch by hand
 	rec(time.Hour, deploy("boot", c2, e(c1, "boot"), e(c2, "boot")))                               // installed, not running
+	// Boot loaders the script cannot read (lanzaboote): comin's profile has it, and nothing was switched since the boot.
+	rec(time.Hour, ReportIn{Host: "bootonly", Commit: c2, Status: "done", Current: e(c1, "bootonly"), Booted: e(c1, "bootonly"), Switched: e(c2, "bootonly")})
+	rec(time.Hour, ReportIn{Host: "byhand", Commit: c2, Status: "done", Current: other, Booted: e(c1, "byhand"), Switched: e(c2, "byhand")})
+	rec(2*time.Hour, deploy("halfway", c1, other, e(c1, "halfway")))
+	rec(time.Hour, ReportIn{Host: "halfway", Commit: c2, Status: "failed", Error: "unit failed", Current: other, Profile: e(c1, "halfway")})
 	rec(2*time.Hour, deploy("partway", c1, e(c1, "partway"), e(c1, "partway")))
 	rec(time.Hour, ReportIn{Host: "partway", Commit: c2, Status: "failed", Error: "unit failed", Current: e(c2, "partway"), Profile: e(c2, "partway")})
 	rec(2*time.Hour, deploy("switching", c1, e(c1, "switching"), e(c1, "switching")))
@@ -743,7 +748,8 @@ func TestDrift(t *testing.T) {
 		got[m.Host] = m
 	}
 	for h, want := range map[string][2]string{
-		"same": {"", e(c2, "same")}, "manual": {"manual", e(c2, "manual")}, "boot": {"unfinished", e(c2, "boot")},
+		"same": {"", e(c2, "same")}, "manual": {"manual", e(c2, "manual")}, "boot": {"restart", e(c2, "boot")},
+		"bootonly": {"restart", e(c2, "bootonly")}, "byhand": {"manual", e(c2, "byhand")}, "halfway": {"unfinished", e(c1, "halfway")},
 		"partway": {"unfinished", e(c1, "partway")}, "switching": {"", ""}, "stale": {"", ""}, "pending": {"", ""},
 		"elsewhere": {"", ""}, "old": {"", ""},
 	} {
@@ -756,7 +762,7 @@ func TestDrift(t *testing.T) {
 	}
 	slices.Sort(src.asked[c1])
 	slices.Sort(src.asked[c2])
-	if !slices.Equal(src.asked[c1], []string{"partway"}) || !slices.Equal(src.asked[c2], []string{"boot", "manual", "partway", "pending", "same"}) {
+	if !slices.Equal(src.asked[c1], []string{"halfway", "partway"}) || !slices.Equal(src.asked[c2], []string{"boot", "bootonly", "byhand", "halfway", "manual", "partway", "pending", "same"}) {
 		t.Errorf("asked for %v", src.asked)
 	}
 	if _, ok := src.asked[sha('e')]; ok {

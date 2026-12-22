@@ -203,13 +203,17 @@ export function excerpt(error: string | undefined, lines = 4, chars = 360): stri
   return text.length > chars ? text.slice(0, chars).trimEnd() + '…' : text
 }
 
+export const driftLabel = { manual: 'Changed by hand', restart: 'After a restart', unfinished: 'Switch unfinished' }
+
 /** How what a machine runs differs from what its deployed commit builds, or "". */
 export function driftDetail(m: MachineDeployment): string {
   switch (m.drift) {
     case 'manual':
       return `Runs a system that no deployment made: not what ${short(m.commit)} builds, and not what it boots into from comin. Someone ran nixos-rebuild there, or rolled back; the next commit that changes it replaces it.`
     case 'unfinished':
-      return `Did not finish switching: what runs is not what ${short(m.commit)} builds, but comin got it there. A switch stopped or failed partway, or the new system waits for a reboot: journalctl -u comin says why.`
+      return `Did not finish switching: what runs is not what ${short(m.commit)} builds, but comin got it there. A switch failed partway: journalctl -u comin says why.`
+    case 'restart':
+      return `${short(m.commit)} is installed and runs from the next start of the machine: comin only installs there (operation = "boot"), or another boot entry was picked.`
     default:
       return ''
   }

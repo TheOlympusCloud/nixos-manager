@@ -191,7 +191,7 @@ func TestDeployInsights(t *testing.T) {
 	deploys := []MachineDeployment{
 		{Host: "web", State: "current", Reports: rep, Heartbeats: true},
 		{Host: "pi", State: "failed", Commit: strings.Repeat("a", 40), Reports: rep, Heartbeats: true,
-			Failure: &DeployReport{Commit: strings.Repeat("b", 40), Phase: "build", Status: "failed", Error: "error: attribute 'foo' missing"}},
+			Failure: &DeployReport{Commit: strings.Repeat("b", 40), Phase: "build", Status: "failed", Error: "cc a.c\ncc b.c\nerror: attribute 'foo' missing\nerror: 1 dependency"}},
 		{Host: "nas", State: "behind", Behind: 2, BehindSince: now.Add(-2 * time.Hour), Reports: rep, Heartbeats: true},
 		{Host: "fresh", State: "behind", Behind: 1, BehindSince: now.Add(-10 * time.Minute), Reports: rep, Heartbeats: true},
 		{Host: "new", State: "never", Reports: []DeployReport{}},
@@ -203,12 +203,13 @@ func TestDeployInsights(t *testing.T) {
 		{Host: "gone", State: "failed", Failure: &DeployReport{Status: "failed"}, Reports: rep, Drift: "manual"}, // not in the fleet
 		{Host: "hand", State: "current", Reports: rep, Heartbeats: true, Commit: strings.Repeat("c", 40), Drift: "manual", System: &SystemState{Reboot: true}},
 		{Host: "half", State: "current", Reports: rep, Heartbeats: true, Commit: strings.Repeat("c", 40), Drift: "unfinished"},
+		{Host: "tablet", State: "current", Reports: rep, Heartbeats: true, Commit: strings.Repeat("c", 40), Drift: "restart"},
 	}
-	m.Hosts = append(m.Hosts, Host{Name: "hand"}, Host{Name: "half"})
+	m.Hosts = append(m.Hosts, Host{Name: "hand"}, Host{Name: "half"}, Host{Name: "tablet"})
 	got := Insights(m, deploys, nil, nil, now)
 	f := insightByID(got, "deploy-failed:pi")
 	if f.Severity != "error" || f.Link != "#/deployments" || f.Title != "pi failed to build bbbbbbb" ||
-		!strings.Contains(f.Detail, "attribute 'foo' missing") || !strings.Contains(f.Detail, "still runs aaaaaaa") {
+		!strings.HasPrefix(f.Detail, "error: attribute 'foo' missing… ") || !strings.Contains(f.Detail, "still runs aaaaaaa") {
 		t.Errorf("deploy-failed: %+v", f)
 	}
 	if b := insightByID(got, "deploy-behind"); b.Severity != "warning" || strings.Join(b.Hosts, ",") != "nas" {
@@ -222,6 +223,9 @@ func TestDeployInsights(t *testing.T) {
 	}
 	if h := insightByID(got, "drift-unfinished"); h.Severity != "warning" || strings.Join(h.Hosts, ",") != "half" || h.Title != "half did not finish switching" {
 		t.Errorf("drift-unfinished: %+v", h)
+	}
+	if h := insightByID(got, "restart-pending"); h.Severity != "info" || strings.Join(h.Hosts, ",") != "tablet" || h.Title != "tablet runs the deployed system after a restart" {
+		t.Errorf("restart-pending: %+v", h)
 	}
 	if h := insightByID(got, "reboot-pending"); h.Severity != "info" || strings.Join(h.Hosts, ",") != "hand" || h.Title != "hand needs a reboot" {
 		t.Errorf("reboot-pending: %+v", h)
