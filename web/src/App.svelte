@@ -9,6 +9,7 @@
   import PackageSearch from './components/PackageSearch.svelte'
   import Toasts from './components/Toasts.svelte'
   import TopBar from './components/TopBar.svelte'
+  import UpdateBanner from './components/UpdateBanner.svelte'
   import { sweep } from './lib/ascii'
   import { pkgSearch } from './lib/dialogs.svelte'
   import { fleet } from './lib/fleet.svelte'
@@ -133,6 +134,7 @@
     <NavRail bind:collapsed />
     <div class="main">
       <TopBar />
+      <UpdateBanner />
       <main class="content" bind:this={content}>
         {#if visited.fleet}
           <div class="keep" hidden={route.view !== 'fleet'}>

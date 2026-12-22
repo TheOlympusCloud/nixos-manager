@@ -5,6 +5,7 @@
   import SecretsPanel from '../components/SecretsPanel.svelte'
   import Switch from '../components/Switch.svelte'
   import TokensPanel from '../components/TokensPanel.svelte'
+  import VersionPanel from '../components/VersionPanel.svelte'
   import { bigText, frame } from '../lib/ascii'
   import { api } from '../lib/api'
   import { app } from '../lib/state.svelte'
@@ -114,6 +115,8 @@
       </div>
 
       <div class="col">
+        <VersionPanel />
+
         <section class="card" aria-labelledby="set-keys" use:frame={{ title: 'Keyboard shortcuts' }}>
           <h2 id="set-keys" class="sr-only">Keyboard shortcuts</h2>
           <dl class="kv keys">

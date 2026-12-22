@@ -492,6 +492,9 @@ export const api = {
   /** Fast-forwards the fleet's branch to the update, which deploys it. */
   mergeUpdate: (commit: string) => post<{ message: string }>('/api/updates/merge', { commit }).then((r) => r.message),
   discardUpdate: () => post<UpdateStatus>('/api/updates/discard'),
+
+  selfUpdate: (refresh = false) => get<SelfUpdateStatus>('/api/self-update', { refresh: refresh || undefined }),
+  startSelfUpdate: () => post<SelfUpdateStatus>('/api/self-update'),
   notifications: () => get<{ settings: NotifySettings; status: ChannelStatus[] }>('/api/notifications'),
   saveNotifications: (settings: NotifySettings) => post<{ settings: NotifySettings }>('/api/notifications', settings).then((r) => r.settings),
   /** Sends a test message to every saved channel. */
@@ -591,6 +594,19 @@ export type Update = {
 }
 /** outdated: the branch moved on since the update was made, so it cannot be merged. */
 export type UpdateStatus = { schedule: UpdateSchedule; next?: string; zone: string; update?: Update; outdated?: boolean }
+
+// ---- the update of nixos-manager itself ----
+
+/** behind: commits of main this server does not have; error: why that is not known. installs: the host updates it when asked. */
+export type SelfUpdateStatus = {
+  version: string
+  behind: number
+  url?: string
+  error?: string
+  installs: boolean
+  /** The update under way, or the last one: requested, fetching, building, checking, reverting, done or failed. */
+  run?: { state: string; log: string }
+}
 
 // ---- installer ISOs ----
 
