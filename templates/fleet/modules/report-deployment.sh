@@ -399,9 +399,11 @@ comin_works() {
 
 # progress posts the reports it reads, the newest every 2 seconds at most, and
 # again every $progress_beat seconds while comin works. They are never spooled:
-# only the newest counts. It returns when its input ends or the token is refused.
+# only the newest counts. What the journal says at the start may be a build that
+# failed before a reboot, so comin is asked first. It returns when its input ends
+# or the token is refused.
 progress() {
-  local line code status wait until window=10 body='{}' # 10: a start reads the journal's past first
+  local line code status wait until window=10 body='{}' started= # 10: a start reads the journal's past first
   while true; do
     wait=()
     if [[ $body != "{}" ]]; then
@@ -415,6 +417,10 @@ progress() {
         body=$line
       done
     elif ((status <= 128)); then
+      if [[ -z $started && $body != "{}" ]] && ! comin_works; then
+        body='{}'
+      fi
+      started=1
       return 0 # the end of the input, not of the wait
     elif ! comin_works; then
       body='{}'

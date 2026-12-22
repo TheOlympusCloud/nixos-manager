@@ -180,16 +180,14 @@ func TestProgressStopsWhenCominDoes(t *testing.T) {
 	t.Parallel()
 	script, got, _ := progressScript(t)
 	f := follow(t, script)
-	f.works(false)
-	f.say(own("manager: a generation is evaluating for commit " + commitA))
-	if s := next(t, got); s != "a eval 0/0 0/0 " {
-		t.Fatal(s)
-	}
+	f.works(false) // the build in the journal failed before a reboot
+	f.say(own("manager: a generation is evaluating for commit "+commitA), own("builder: build of generation 5f1c is starting"), own("logs: these 3 derivations will be built:"))
 	quiet(t, got, 4*time.Second)
 	f.say(own("builder: build of generation 5f1c is starting")) // comin tries again
 	if s := next(t, got); s != "a build 0/0 0/0 " {
 		t.Fatal(s)
 	}
+	quiet(t, got, 4*time.Second) // and that failed too
 }
 
 // A newer commit's evaluation goes on while the one before it still switches.
