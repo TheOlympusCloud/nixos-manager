@@ -257,7 +257,8 @@ comin_log() {
         end' 2>/dev/null
 }
 
-# failed_units prints the units that failed, "a.service, b.service", at most 400 bytes.
+# failed_units prints the units of this machine that failed, "a.service, b.service",
+# at most 400 bytes. Some may have failed long before the switch.
 failed_units() {
   systemctl list-units --failed --plain --no-legend --full 2>/dev/null |
     jq -nRr '[inputs | split(" ")[0] | select(. != "")] | join(", ") | .[:400]' 2>/dev/null
@@ -332,7 +333,7 @@ report() {
     --arg host "$host" --arg commit "$commit" --arg phase "$phase" --arg status "$status" \
     --argjson at "$happened" --arg ref "$ref" --arg generation "$generation" --arg error "$error" --arg log "$log" --arg units "$units" "${system[@]}" \
     '{$host, $commit, $phase, $status, $at, ref: $ref[:200], generation: $generation[:64],
-      error: ([(if $units == "" then empty else "units that failed: " + $units end), (if $log == "" then $error[:1500] else $log, $error[:500] end)] | join("\n\n")),
+      error: ([$log, (if $units == "" then "" else "failed units on this machine: " + $units end), (if $log == "" then $error[:1500] else $error[:500] end)] | map(select(. != "")) | join("\n\n")),
       $current, $booted, $profile, $switched, $reboot, sendsClosure: true}') || return 0
   if [[ $mode == eval ]]; then # once per evaluation, delivered or not: a waiting report goes out later
     printf '%s\n' "$generation" >"$state_dir/eval-reported" || true
@@ -416,11 +417,11 @@ progress() {
       while ((SECONDS < until)) && IFS= read -r -t 1 line; do
         body=$line
       done
-    elif ((status <= 128)); then
       if [[ -z $started && $body != "{}" ]] && ! comin_works; then
         body='{}'
       fi
       started=1
+    elif ((status <= 128)); then
       return 0 # the end of the input, not of the wait
     elif ! comin_works; then
       body='{}'

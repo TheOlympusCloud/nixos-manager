@@ -556,8 +556,7 @@ func deployEvents(m *Model, ov DeployOverview, now time.Time) []Event {
 		hosts := []string{d.Host}
 		if f := d.Failure; d.State == "failed" && f != nil {
 			what := f.verb()
-			msg, _, _ := strings.Cut(strings.TrimSpace(f.Error), "\n")
-			msg = cmpOr(truncate(msg, 300), "comin gave no error message.")
+			msg := cmpOr(truncate(failureCause(f.Error), 300), "comin gave no error message.")
 			if d.Commit != "" {
 				msg += fmt.Sprintf(" It still runs %.7s.", d.Commit)
 			}

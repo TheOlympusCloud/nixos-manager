@@ -212,6 +212,9 @@ func TestDeployInsights(t *testing.T) {
 		!strings.HasPrefix(f.Detail, "error: attribute 'foo' missing… ") || !strings.Contains(f.Detail, "still runs aaaaaaa") {
 		t.Errorf("deploy-failed: %+v", f)
 	}
+	if e := deployEvents(m, DeployOverview{Machines: deploys[1:2]}, now); len(e) != 1 || e[0].Message != "error: attribute 'foo' missing It still runs aaaaaaa." {
+		t.Errorf("the notification of the same failure: %+v", e)
+	}
 	if b := insightByID(got, "deploy-behind"); b.Severity != "warning" || strings.Join(b.Hosts, ",") != "nas" {
 		t.Errorf("deploy-behind: %+v", b)
 	}
@@ -259,7 +262,9 @@ func TestFailureLog(t *testing.T) {
 		{long, 1, "error: builder for 'x' failed"},
 		{long, 4, "cc 3\nerror: builder for 'x' failed\nerror: 1 dependency\nerror: 2 dependencies"},
 		{long, 40, strings.TrimRight(long, "\n")},
-		{"units that failed: a.service\n\nstarting\n\nexit status 4", 1, "units that failed: a.service"},
+		{"starting\nwarning: the following units failed: a.service\nstatus\n\nfailed units on this machine: a.service, old.service\n\nexit status 4", 1, "warning: the following units failed: a.service"},
+		{"starting\nActivation script snippet 'agenix' failed (1)\n\nfailed units on this machine: old.service\n\nexit status 2", 1, "Activation script snippet 'agenix' failed (1)"},
+		{"starting\n\nfailed units on this machine: old.service\n\nexit status 2", 1, "exit status 2"},
 		{"a\nb\nc", 2, "b\nc"}, // nothing says what failed: the end
 		{"", 1, ""},
 	} {

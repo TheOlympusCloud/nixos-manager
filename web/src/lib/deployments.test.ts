@@ -110,6 +110,8 @@ describe('deployments', () => {
     // The report has a dozen lines of the build before the error: show the lines around it.
     const build = [...Array.from({ length: 12 }, (_, i) => `cc ${i}`), "error: builder for 'x' failed", 'error: 1 dependency']
     expect(excerpt(build.join('\n'))).toBe("cc 10\ncc 11\nerror: builder for 'x' failed\nerror: 1 dependency")
+    const snippet = [...build.slice(0, 12), "Activation script snippet 'agenix' failed (1)", '', 'failed units on this machine: old.service', '', 'exit status 2']
+    expect(excerpt(snippet.join('\n'))).toBe("cc 10\ncc 11\nActivation script snippet 'agenix' failed (1)\n")
   })
 
   it('says how what a machine runs differs from its commit', () => {

@@ -740,10 +740,11 @@ leaves the validation to the machines, which build their systems anyway;
 - Each machine validates the commit when comin pulls it: comin evaluates and
   builds it first and switches only when that worked, so a machine whose build
   fails keeps the system it runs. Its report says so in **Deployments**, Health
-  and the notifications, with what Nix said about it in comin's log. comin runs nothing after an evaluation that fails, so the report
-  module asks it every 2 minutes (`comin status --json`, on comin versions
-  that have it) and reports such a commit once. A machine that is off shows
-  as pending (behind) and validates the commit when it is back.
+  and the notifications, with what Nix said about it in comin's log. comin runs
+  nothing after an evaluation that fails, so the report module asks it every 2
+  minutes (`comin status --json`, on comin versions that have it) and reports
+  such a commit once. A machine that is off shows as pending (behind) and
+  validates the commit when it is back.
 - Checks still run when you start them, MCP's `run_check` included, and
   **Try on <machine>** still needs one. A commit with the console's check
   needs no parse.
@@ -1138,10 +1139,12 @@ configuration a commit does not change looks behind until a commit does change
 it. A failure carries what matters of comin's log for that command
 (`journalctl -u comin`), since comin's own message only says which command
 failed: the lines around the first error, the last 40, and after a failed
-switch the units that failed. comin runs no command after an evaluation, so a timer,
+switch the machine's failed units, some of which may have failed before it.
+comin runs no command after an evaluation, so a timer,
 `nixos-manager-eval-check.timer`, asks it every 2 minutes (`comin status
 --json`) whether its latest evaluation failed, and reports that commit once; a
-comin without `status --json` reports nothing there. A systemd timer, `nixos-manager-heartbeat.timer`, sends the heartbeat. The
+comin without `status --json` reports nothing there. A systemd timer,
+`nixos-manager-heartbeat.timer`, sends the heartbeat. The
 hook posts with `curl` to `/api/deployments/report`, does nothing without the
 token file, and never fails a deployment. Reports that cannot be delivered
 (nixos-manager is down, say) wait in order in

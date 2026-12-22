@@ -597,7 +597,7 @@ func TestReportKeepsTheFirstErrorAndTheFailedUnits(t *testing.T) {
 
 	// comin runs the report as soon as the switch ends: its last lines may not be in the journal yet.
 	e = report("deploy", "deployer: deploying generation 5f1c with the submitted operation switch", "wivrn.service loaded failed failed WiVRn\nsshd.service loaded failed failed SSH\n", "activating the configuration...")
-	if e != "units that failed: wivrn.service, sshd.service\n\nactivating the configuration...\n\nexit status 4" {
+	if e != "activating the configuration...\n\nfailed units on this machine: wivrn.service, sshd.service\n\nexit status 4" {
 		t.Errorf("failed units that the log does not name: %q", e)
 	}
 	if e := report("build", "builder: build of generation 5f1c is starting", "wivrn.service loaded failed failed WiVRn\n", "error: x"); strings.Contains(e, "wivrn") {

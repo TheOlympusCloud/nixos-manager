@@ -479,7 +479,13 @@ func stalledDetail(d MachineDeployment) string {
 }
 
 // causeLine is the line of a failure's log that says what failed; the build's own output comes before it.
-var causeLine = regexp.MustCompile(`^\s*error:.*\S|units( that)? failed:`)
+var causeLine = regexp.MustCompile(`^\s*error:.*\S|units failed:|^Activation script snippet `)
+
+// failureCause is the line of a failure's error that says what failed, or its
+// last one, comin's own message.
+func failureCause(err string) string {
+	return strings.TrimSpace(FailureLog(strings.TrimSpace(err), 1))
+}
 
 // FailureLog is n lines of a failure's log, from a few before the one that says
 // what failed, or the last ones when none does.
@@ -536,8 +542,7 @@ func deployInsights(m *Model, deploys []MachineDeployment, now time.Time) []Insi
 			if d.Commit != "" {
 				runs = fmt.Sprintf("It still runs %.7s.", d.Commit)
 			}
-			lines := strings.Split(strings.TrimSpace(f.Error), "\n")
-			msg, more := lines[max(0, slices.IndexFunc(lines, causeLine.MatchString))], len(lines) > 1 // the rest is on Deployments
+			msg, more := failureCause(f.Error), strings.Contains(strings.TrimSpace(f.Error), "\n") // the rest is on Deployments
 			if len(msg) > 240 {
 				msg, more = strings.ToValidUTF8(msg[:240], ""), true
 			}
