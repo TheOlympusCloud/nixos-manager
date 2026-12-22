@@ -1,7 +1,6 @@
 // The update of nixos-manager itself, kept fresh while the console is open.
 import { api, type SelfUpdateStatus } from './api'
-import { outOfDate } from './selfupdate'
-import { app, fileTabs } from './state.svelte'
+import { app } from './state.svelte'
 import { report } from './ui.svelte'
 
 export const selfUpdate = $state({
@@ -12,8 +11,6 @@ export const selfUpdate = $state({
 function show(s: SelfUpdateStatus) {
   selfUpdate.status = s
   selfUpdate.loaded ||= s.version
-  // This page came from the version before. Unsaved files keep it; the banner offers the reload.
-  if (outOfDate(s, selfUpdate.loaded) && !fileTabs().some((t) => t.dirty)) location.reload()
 }
 
 /** refresh: ask GitHub now, not only when the server's last answer is old. */

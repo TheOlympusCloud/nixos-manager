@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SelfUpdateStatus } from './api'
-import { notice, outOfDate, underWay } from './selfupdate'
+import { notice, underWay } from './selfupdate'
 
 const st = (s: Partial<SelfUpdateStatus> = {}): SelfUpdateStatus => ({ version: '5345632', behind: 0, installs: true, ...s })
 const run = (state: string, log = '') => ({ run: { state, log } })
@@ -23,17 +23,16 @@ describe('the update of nixos-manager itself', () => {
     for (const state of ['requested', 'fetching', 'building', 'checking', 'reverting']) {
       const s = st({ version: 'abcdef0', behind: 1, ...run(state) })
       expect(underWay(s)).toBe(true)
-      expect(notice(s, '5345632')).toEqual({ tone: 'busy', text: expect.stringMatching(/^Updating nixos-manager: /) }) // no button
-      expect(outOfDate(s, '5345632')).toBe(false) // not until the host is content with it
+      expect(notice(s, '5345632')).toEqual({ tone: 'busy', text: expect.stringMatching(/^Updating nixos-manager: /) }) // no button, and no reload until the host is content with it
     }
     const done = st({ version: 'abcdef0', ...run('done') })
     expect(underWay(done)).toBe(false)
-    expect(outOfDate(done, '5345632')).toBe(true)
     expect(notice(done, '5345632')).toMatchObject({ action: 'reload', text: expect.stringContaining('abcdef0') })
   })
 
   it('says that an update failed until this server is up to date some other way', () => {
     expect(notice(st({ behind: 2, ...run('failed', 'error: x') }), '5345632')).toMatchObject({ tone: 'err', action: 'update', text: expect.stringContaining('still runs 5345632') })
+    expect(notice(st({ error: 'cannot reach GitHub', ...run('failed') }), '5345632')).toMatchObject({ tone: 'err', action: 'update' })
     expect(notice(st({ behind: 0, ...run('failed') }), '5345632')).toBeNull()
   })
 })

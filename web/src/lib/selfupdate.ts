@@ -10,21 +10,20 @@ const steps: Record<string, string> = {
   fetching: 'getting the new version…',
   building: 'building and installing it, which takes a few minutes. The console restarts at the end.',
   checking: 'checking that the new version answers…',
-  reverting: 'the new version does not answer, so going back to the one before…',
+  reverting: 'that did not work, so going back to the version before…',
 }
 
 export const underWay = (s: SelfUpdateStatus | null) => !!s?.run && s.run.state !== 'done' && s.run.state !== 'failed'
-
-/** The server runs another version than the one this page came from, for good. */
-export const outOfDate = (s: SelfUpdateStatus, loaded: string) => !underWay(s) && s.version !== loaded
 
 /** loaded: the server's version when this page loaded. */
 export function notice(s: SelfUpdateStatus | null, loaded: string): Notice | null {
   if (!s) return null
   if (s.run && underWay(s)) return { tone: 'busy', text: `Updating nixos-manager: ${steps[s.run.state] ?? s.run.state}` }
-  if (outOfDate(s, loaded)) return { tone: 'accent', text: `nixos-manager was updated to ${s.version}. Reload this page to use it.`, action: 'reload' }
-  if (!s.behind) return null
+  // Only offered: this page cannot know what is typed in all of its forms and would be lost.
+  if (s.version !== loaded) return { tone: 'accent', text: `nixos-manager was updated to ${s.version}. Reload this page to use it.`, action: 'reload' }
   const action = s.installs ? 'update' : 'howto'
-  if (s.run?.state === 'failed') return { tone: 'err', text: `The update of nixos-manager failed: this server still runs ${s.version}.`, action }
+  // Also while GitHub cannot be asked, which may be why it failed.
+  if (s.run?.state === 'failed' && (s.behind || s.error)) return { tone: 'err', text: `The update of nixos-manager failed: this server still runs ${s.version}.`, action }
+  if (!s.behind) return null
   return { tone: 'accent', text: `A new version of nixos-manager is available: ${plural(s.behind, 'commit')} since ${s.version}.`, action }
 }
