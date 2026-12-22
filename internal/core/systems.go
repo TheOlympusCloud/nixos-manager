@@ -116,7 +116,7 @@ func (js *Jobs) evalSystem(ctx context.Context, installable string) (path, failu
 		if !errors.As(err, &ee) {
 			return "", fmt.Sprintf("cannot run nix (%v); is Nix installed?", err)
 		}
-		return "", tail(stderr.String(), 25)
+		return "", nixFailure(ctx, ee, stderr.String())
 	}
 	if p := strings.TrimSpace(stdout.String()); p != "" && reportPath.MatchString(p) {
 		return p, ""

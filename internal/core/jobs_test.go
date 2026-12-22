@@ -518,8 +518,8 @@ func TestNixTimeoutKillsItsChildren(t *testing.T) {
 		start := time.Now()
 		err := run(ctx)
 		cancel()
-		if err == nil || time.Since(start) > 3*time.Second {
-			t.Fatalf("%s: returned %v after %s", name, err, time.Since(start))
+		if err == nil || !strings.Contains(err.Error(), "ran out of time") || time.Since(start) > 3*time.Second {
+			t.Fatalf("%s: returned %q after %s", name, err, time.Since(start))
 		}
 		child, err := os.ReadFile(pid)
 		ok(t, err)

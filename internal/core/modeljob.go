@@ -569,7 +569,7 @@ func (js *Jobs) evalJSON(ctx context.Context, src string, args map[string]string
 		if !errors.As(err, &ee) {
 			return fmt.Errorf("cannot run nix (%v); is Nix installed?", err)
 		}
-		msg := tail(stderr.String(), 25)
+		msg := nixFailure(ctx, ee, stderr.String())
 		if strings.Contains(msg, "cannot update unlocked flake input") { // pure mode fetches only what flake.lock pins
 			msg += "\nflake.lock does not pin every input of flake.nix: run Lock."
 		}
@@ -588,7 +588,7 @@ func (js *Jobs) lockedFlake(ctx context.Context, src string) (string, error) {
 	var ee *exec.ExitError
 	switch {
 	case errors.As(err, &ee):
-		return "", errors.New(tail(string(ee.Stderr), 25))
+		return "", errors.New(nixFailure(ctx, ee, string(ee.Stderr)))
 	case err != nil:
 		return "", fmt.Errorf("cannot run nix (%v); is Nix installed?", err)
 	}
@@ -641,6 +641,22 @@ func (c *capped) Write(p []byte) (int, error) {
 		return 0, errors.New("output too large")
 	}
 	return c.buf.Write(p)
+}
+
+// nixFailure is why nix failed, never "", which reads as no failure: what it
+// printed, after why it ended when it was killed (the kernel at the service's
+// memory limit, or this server when its time is up) or printed nothing.
+func nixFailure(ctx context.Context, err *exec.ExitError, stderr string) string {
+	msg := tail(stderr, 25)
+	switch {
+	case ctx.Err() != nil:
+		return strings.TrimSpace(stopped(ctx, "evaluation").Error() + "\n" + msg)
+	case !err.Exited():
+		return strings.TrimSpace(fmt.Sprintf("nix was stopped (%v): it may have reached the server's memory limit\n%s", err, msg))
+	case msg == "":
+		return fmt.Sprintf("nix failed without a message (%v)", err)
+	}
+	return msg
 }
 
 // tail keeps the last n lines of nix's error output, which hold the reason.

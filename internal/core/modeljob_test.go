@@ -955,3 +955,53 @@ func TestKeepModelMovesATreeEvaluatedAgain(t *testing.T) {
 		t.Fatalf("the oldest was not dropped: %v", js.modelOrder)
 	}
 }
+
+// The kernel kills an evaluation over the service's memory limit before nix
+// says a word. That is a failure: taken for a success, the machine had no
+// packages, and a fleet with no machines dropped the reports of them all.
+func TestAKilledNixIsAFailure(t *testing.T) {
+	ctx := context.Background()
+	service := func(t *testing.T, call string) *Service {
+		s := fleetService(t, "testdata/fleet")
+		s.Jobs.Nix = script(t, "nix", "#!/bin/sh\ncase \"$*\" in "+call+") kill -9 $$ ;; esac\nexec '"+s.Jobs.Nix+"' \"$@\"\n")
+		return s
+	}
+	killed := func(err string) bool { return strings.Contains(err, "signal: killed") }
+
+	t.Run("one machine", func(t *testing.T) {
+		s := service(t, `*"nixmgr:host"*'host = "pi";'*`)
+		m, j, err := s.Jobs.Model(ctx, "working")
+		if err != nil || m != nil {
+			t.Fatalf("%+v %v", m, err)
+		}
+		if info := wait(t, j); !slices.Contains(info.Failed, "pi") {
+			t.Errorf("the job names %v as failed", info.Failed)
+		}
+		m = readyModel(t, s, "working")
+		if i := slices.IndexFunc(m.Hosts, func(h Host) bool { return h.Name == "pi" }); !killed(m.Hosts[i].Error) || m.Hosts[0].Error != "" {
+			t.Errorf("pi: %q, homeserver: %q", m.Hosts[i].Error, m.Hosts[0].Error)
+		}
+	})
+	for name, call := range map[string]string{"the fleet": `*"nixmgr:discover"*`, "the hash": `*" hash path "*`} {
+		t.Run(name, func(t *testing.T) {
+			s := service(t, call)
+			c := commitAll(t, s.Repo, "first")
+			d := must[*Deployments](t)(OpenDeployments(t.TempDir(), s.Repo))
+			ok(t, d.Record(ReportIn{Host: "pi", Commit: c, Status: "done"}, time.Now()))
+			m := readyModel(t, s, "working")
+			if !killed(m.Error) {
+				t.Errorf("the model's error: %q", m.Error)
+			}
+			if ov := must[DeployOverview](t)(d.Overview(ctx, m, time.Now())); len(ov.Machines) != 1 || len(d.reports["pi"]) != 1 {
+				t.Errorf("pi's reports are gone: %+v", ov.Machines)
+			}
+		})
+	}
+	t.Run("a deployed system", func(t *testing.T) {
+		s := service(t, `*"eval --raw"*`)
+		c := commitAll(t, s.Repo, "first")
+		if e := waitSystems(t, s.Jobs, c, []string{"pi"}, 10*time.Second)["pi"]; !killed(e.Error) {
+			t.Errorf("%+v", e)
+		}
+	})
+}
