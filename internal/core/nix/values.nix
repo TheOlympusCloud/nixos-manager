@@ -74,6 +74,10 @@ let
     let
       opt = try (optionAt options path) null;
       found = opt != null && builtins.isAttrs opt && lib.isOption opt;
+      # mkRenamedOptionModule's old name: hidden, and described as an alias. Reading it aborts, which
+      # tryEval does not catch, when nothing sets the new name in a freeform set (services.resolved).
+      description = try (if builtins.isString (opt.description or "") then opt.description or "" else opt.description.text or "") "";
+      renamed = try (opt.visible or true) true == false && lib.hasPrefix "Alias of " description;
       forced =
         let
           r = builtins.tryEval (
@@ -87,6 +91,11 @@ let
     in
     if !found then
       { exists = false; }
+    else if renamed then
+      {
+        exists = true;
+        error = "renamed to ${lib.removeSuffix "." (lib.replaceStrings [ "Alias of " "{option}" "`" ] [ "" "" "" ] description)}: ask for that option";
+      }
     else
       {
         exists = true;

@@ -162,7 +162,7 @@ func (js *Jobs) runValues(ctx context.Context, job *Job) (err error) {
 			} else {
 				k, _ := json.Marshal(p)
 				got := raw[string(k)]
-				hv.Exists, hv.Value, hv.Type = got.Exists, got.Value, got.Type
+				hv.Exists, hv.Value, hv.Type, hv.Error = got.Exists, got.Value, got.Type, got.Error
 				hv.Files = orEmpty(got.Files)
 			}
 			out[i].Hosts = append(out[i].Hosts, hv)

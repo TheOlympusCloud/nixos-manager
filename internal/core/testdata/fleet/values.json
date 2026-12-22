@@ -1175,5 +1175,11 @@
    "files": [],
    "type": "boolean"
   }
+ },
+ "services.resolved.domains": {
+  "pi": {
+   "exists": true,
+   "error": "renamed to services.resolved.settings.Resolve.Domains: ask for that option"
+  }
  }
 }

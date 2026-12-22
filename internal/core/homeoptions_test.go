@@ -30,6 +30,13 @@ func TestOwnHomeOptionsWithRealNix(t *testing.T) {
   config.olympus.example.enable = true;
 }
 `)
+	// An old name, whose getter aborts while nothing sets the new one.
+	write(t, s.Repo, "hosts/ct/custom.nix", `{ lib, ... }:
+{
+  imports = [ (lib.mkRenamedOptionModule [ "olympus" "old" ] [ "olympus" "set" "New" ]) ];
+  options.olympus.set = lib.mkOption { type = lib.types.attrsOf lib.types.str; default = { }; };
+}
+`)
 	lock := must[*Job](t)(s.Jobs.Submit(ctx, JobRequest{Kind: "lock"}))
 	if info := wait40(t, lock); info.State != "passed" {
 		t.Fatalf("lock: %s", info.Output)
@@ -51,16 +58,20 @@ func TestOwnHomeOptionsWithRealNix(t *testing.T) {
 	if hits, _, _ := s.Jobs.SearchOptions(ctx, "ct", "home-manager.users.pablo.programs.git.enable", 5); len(hits) == 0 || hits[0].Name != "home-manager.users.pablo.programs.git.enable" {
 		t.Fatalf("pablo's programs.git.enable: %+v", hits)
 	}
-	res, vj, err := s.Jobs.OptionValues(ctx, []string{name, "users.users.pablo.isNormalUser"}, []string{"ct"})
+	names := []string{name, "users.users.pablo.isNormalUser", "olympus.old"}
+	res, vj, err := s.Jobs.OptionValues(ctx, names, []string{"ct"})
 	ok(t, err)
 	if res == nil {
 		if info := wait40(t, vj); info.State != "passed" {
 			t.Fatalf("values of ct: %s", info.Output)
 		}
-		res, _, err = s.Jobs.OptionValues(ctx, []string{name, "users.users.pablo.isNormalUser"}, []string{"ct"})
+		res, _, err = s.Jobs.OptionValues(ctx, names, []string{"ct"})
 		ok(t, err)
 	}
-	for _, r := range res {
+	if v := res[2].Hosts[0]; v.Error != "renamed to olympus.set.New: ask for that option" {
+		t.Errorf("the old name: %+v", v)
+	}
+	for _, r := range res[:2] {
 		if v := r.Hosts[0]; !v.Exists || v.Value != true {
 			t.Errorf("%s on ct: %+v", r.Name, v)
 		}
