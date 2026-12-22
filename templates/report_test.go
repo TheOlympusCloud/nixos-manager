@@ -146,7 +146,7 @@ func TestReportDeploymentScript(t *testing.T) {
 	fakeSystem(t, root, next, sys)
 	run("heartbeat")
 	if s := <-got; s.body["phase"] != "heartbeat" || s.body["current"] != "/nix/store/"+next || s.body["booted"] != "/nix/store/"+sys ||
-		s.body["reboot"] != true || s.body["silentAfter"] != float64(2) || s.body["stalledAfter"] != float64(5) || s.body["commit"] != nil || s.body["sendsClosure"] != true || len(s.body) != 10 {
+		s.body["reboot"] != true || s.body["silentAfter"] != float64(2) || s.body["stalledAfter"] != float64(5) || s.body["commit"] != nil || s.body["sendsClosure"] != true || s.body["sendsProgress"] != true || len(s.body) != 11 {
 		t.Errorf("heartbeat: %+v", s.body)
 	}
 
@@ -614,7 +614,7 @@ func TestReportModuleWiresComin(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got["deploy"] != true || got["off"] != true || (got["build"] != true && got["build"] != "absent") || got["heartbeat"] != true ||
-		got["evalCheck"] != true || got["version"] != float64(2) || fmt.Sprint(got["tools"]) != "[true true]" || fmt.Sprint(got["silentAfter"]) != "[true true]" {
+		got["evalCheck"] != true || got["progress"] != true || got["version"] != float64(3) || fmt.Sprint(got["tools"]) != "[true true]" || fmt.Sprint(got["silentAfter"]) != "[true true]" {
 		t.Fatalf("wiring: %v", got)
 	}
 	if out, err := exec.Command("nix", append(nix, "build", "--impure", "--no-link", "--file", "testdata/report-module.nix", "script")...).CombinedOutput(); err != nil {

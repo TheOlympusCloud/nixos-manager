@@ -51,6 +51,14 @@ in
   version = on.config.fleet.deployReport.version;
   evalCheck = on.config.systemd.services.nixos-manager-eval-check.serviceConfig.ExecStart == "${c.postDeploymentCommand} eval"
     && on.config.systemd.timers.nixos-manager-eval-check.timerConfig.OnUnitActiveSec == "2min";
+  progress =
+    let
+      follow = on.config.systemd.services.nixos-manager-progress;
+    in
+    follow.serviceConfig.ExecStart == "${c.postDeploymentCommand} progress"
+    && follow.serviceConfig.Restart == "always"
+    && builtins.elem "multi-user.target" follow.wantedBy
+    && !(off.config.systemd.services ? nixos-manager-progress);
   # comin and journalctl are on the script's PATH. A regex may not refer to a
   # store path (hasInfix matches one), so the folder is compared as plain text.
   tools =

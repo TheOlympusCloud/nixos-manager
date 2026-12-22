@@ -4,7 +4,8 @@
 # asks it every 2 minutes whether it could not evaluate a commit. Another
 # reports every 15 minutes that the machine is up and which system it runs,
 # so nixos-manager notices a machine that stops, or that runs something else
-# than its commit builds. When nixos-manager asks in its reply, a report
+# than its commit builds. While comin deploys, a service follows its journal and
+# reports how far it is every few seconds. When nixos-manager asks in its reply, a report
 # also sends the closure of the system the machine runs (every store path, its
 # size and what it references), for its Dependencies views.
 #
@@ -78,7 +79,7 @@ in
       default = 3;
       readOnly = true;
       internal = true;
-      description = "What this module sends, so nixos-manager can offer a newer one: 2 adds the end of comin's log to a failure and reports commits comin cannot evaluate; 3 reads what the machine boots next from its boot loader (comin never sets /nix/var/nix/profiles/system), adds the system comin last switched to, and stalledAfter. Copies without this option send deployments, builds and heartbeats only.";
+      description = "What this module sends, so nixos-manager can offer a newer one: 2 adds the end of comin's log to a failure and reports commits comin cannot evaluate; 3 reads what the machine boots next from its boot loader (comin never sets /nix/var/nix/profiles/system), adds the system comin last switched to, stalledAfter, and how far a deployment under way is. Copies without this option send deployments, builds and heartbeats only.";
     };
   };
 
@@ -110,6 +111,22 @@ in
         OnBootSec = "2min";
         OnUnitActiveSec = "15min";
         RandomizedDelaySec = "1min";
+      };
+    };
+
+    # Waits for comin's next line, so it costs nothing between deployments.
+    systemd.services.nixos-manager-progress = {
+      description = "Tell nixos-manager how far comin is with a deployment";
+      wantedBy = [ "multi-user.target" ];
+      serviceConfig = {
+        ExecStart = "${lib.getExe report} progress";
+        Restart = "always";
+        RestartSec = "30s";
+        StateDirectory = "nixos-manager-report";
+        StateDirectoryMode = "0700";
+        ProtectSystem = "strict";
+        PrivateTmp = true;
+        NoNewPrivileges = true;
       };
     };
 

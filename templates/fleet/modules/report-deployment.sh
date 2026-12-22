@@ -11,8 +11,13 @@
 # every later run sends them first. When the reply to the run's own report
 # asks for it, the run also posts the closure of the system the machine runs
 # (send_closure). It always exits 0: a lost report must never look like a
-# failed deployment.
+# failed deployment. A service runs it with "progress", which stays up and
+# reports how far a deployment under way is.
 
+mode=${1:-comin}
+while [[ $mode == progress && ! -r $token_file ]]; do
+  sleep 60 # the service is up before the token is there
+done
 if [[ ! -r $token_file ]]; then
   exit 0 # no token on this machine: reporting is off here
 fi
@@ -20,11 +25,11 @@ token=$(tr -d '[:space:]' <"$token_file") || exit 0
 if [[ -z $token ]]; then
   exit 0
 fi
-mode=${1:-comin}
 pending=$state_dir/pending.jsonl
 reply=$state_dir/reply.json
 running= # the system this machine runs, once snapshot has looked
 closure_timeout=30 # seconds nix path-info may take before the run gives up on the closure
+progress_beat=20 # seconds without news after which progress asks comin whether it still works, and repeats itself
 
 # post sends a report and prints the HTTP status, 000 when nothing answered;
 # the reply goes to the file $2 when given. The token goes in a header read
@@ -261,7 +266,7 @@ report() {
     fi
     # stalled_after: a copy of report-deployments.nix from before it has none.
     body=$(jq -nc --arg host "$host" "${system[@]}" --argjson silentAfter "$silent_after" --argjson stalledAfter "${stalled_after:-3}" \
-      '{$host, phase: "heartbeat", $current, $booted, $profile, $switched, $reboot, $silentAfter, $stalledAfter, sendsClosure: true}') || return 0
+      '{$host, phase: "heartbeat", $current, $booted, $profile, $switched, $reboot, $silentAfter, $stalledAfter, sendsClosure: true, sendsProgress: true}') || return 0
     code=$(post "$body" "$reply")
     if [[ $code != 2?? ]]; then
       echo "report-deployment: could not report to $url (HTTP $code)" >&2
@@ -318,6 +323,90 @@ report() {
   rm -f "$reply"
   return 0
 }
+
+# progress_reports turns comin's journal into progress reports, one for every
+# change, and {} when comin has nothing under way. comin names the commit it
+# evaluates, the generation it builds, and the commit it deploys next. Nix says
+# how much it will build and fetch, then each one it starts, in lines comin
+# prints as they are (0.14.0) or as msg="logs: <line>". An evaluation of a newer
+# commit goes on while the one before it is still switched to.
+progress_reports() {
+  jq --unbuffered -nRc --arg host "$host" '
+    def announced($what): capture("^th(is|ese (?<n>[0-9]+)) " + $what) | (.n // "1") | tonumber;
+    def at($commit; $step): {$host, phase: "progress", $commit, status: $step, generation: "",
+      progress: {built: 0, toBuild: 0, fetched: 0, toFetch: 0, item: ""}};
+    foreach inputs as $line ({now: {}, before: {}, commit: "", deploys: ""};
+      .before = .now
+      | if ($line | startswith("time=") and (contains("msg=\"logs: ") | not)) then
+          ($line | first(capture("manager: a generation is (?<what>evaluating for|available for deployment with) commit (?<sha>[0-9a-f]{40})")) // null) as $c
+          | ($line | first(capture("(?<what>builder: build of|deployer: deploying) generation (?<id>[A-Za-z0-9-]+) ")) // null) as $g
+          | if $c.what == "evaluating for" then .commit = $c.sha | .now = at($c.sha; "eval")
+            elif $c then .deploys = $c.sha
+            elif ($g and ($g.what | startswith("builder")) and .commit != "") then .now = at(.commit; "build") | .now.generation = $g.id
+            elif ($g and ($g.what | startswith("deployer")) and .deploys != "") then
+              if .now.commit != .deploys then .now = at(.deploys; "deploy") else .now.status = "deploy" end | .now.generation = $g.id
+            elif ($line | contains("deployer: skipping deployment")) and .now.commit == .deploys then .now = {}
+            elif ($line | contains("nix: deployment ended")) and .now.status == "deploy" then .now = {}
+            else . end
+        elif .now.status == "build" then
+          ($line | if startswith("time=") then .[index("msg=\"logs: ") + 11:] else . end) as $nix
+          | if ($nix | startswith("building \u0027/nix/store/")) then
+              .now.progress.built += 1 | .now.progress.item = ($nix | (capture("/nix/store/[a-z0-9]{32}-(?<name>[A-Za-z0-9+._?=-]+)\\.drv") | .name) // "")
+            elif ($nix | startswith("copying path \u0027/nix/store/") and contains("\u0027 from \u0027")) then .now.progress.fetched += 1
+            elif ($nix | startswith("th")) then
+              .now.progress.toBuild = (($nix | announced("derivations? will be built")) // .now.progress.toBuild)
+              | .now.progress.toFetch = (($nix | announced("paths? will be fetched")) // .now.progress.toFetch)
+            else . end
+        else . end;
+      if .now != .before then .now else empty end)'
+}
+
+# comin_works asks comin whether it evaluates, builds or deploys: a build that
+# fails ends without a line that says so.
+comin_works() {
+  timeout 20 comin status --json 2>/dev/null |
+    jq -e '.builder.is_evaluating or .builder.is_building or .deployer.is_deploying' >/dev/null 2>&1
+}
+
+# progress posts the reports it reads, the newest every 2 seconds at most, and
+# again every $progress_beat seconds while comin works. They are never spooled:
+# only the newest counts. It returns when its input ends or the token is refused.
+progress() {
+  local line code status wait until window=10 body='{}' # 10: a start reads the journal's past first
+  while true; do
+    wait=()
+    if [[ $body != "{}" ]]; then
+      wait=(-t "$progress_beat")
+    fi
+    status=0
+    IFS= read -r "${wait[@]}" line || status=$?
+    if ((status == 0)); then
+      body=$line until=$((SECONDS + window)) window=2
+      while ((SECONDS < until)) && IFS= read -r -t 1 line; do
+        body=$line
+      done
+    elif ((status <= 128)); then
+      return 0 # the end of the input, not of the wait
+    elif ! comin_works; then
+      body='{}'
+    fi
+    if [[ $body == "{}" ]]; then
+      continue
+    fi
+    code=$(post "$body")
+    if [[ $code == 401 ]]; then
+      echo "report-deployment: $url refused this machine's token" >&2
+      return 0
+    fi
+  done
+}
+
+if [[ $mode == progress ]]; then
+  # The journal's past says what is under way when this starts in the middle, as
+  # it does when a switch restarts it; 6 hours hold the longest build.
+  progress < <(journalctl --unit=comin.service --since=-6h --no-tail --follow --output=cat | progress_reports)
+  exit 1 # systemd starts it again: with the token of then, and a new journalctl
+fi
 
 # One run at a time: the waiting reports go out once, in order, before newer ones.
 (umask 077 && mkdir -p "$state_dir") 2>/dev/null || true
