@@ -21,8 +21,21 @@ let
     in
     if lib.hasPrefix root s then lib.removePrefix root s else "nixos";
   text = d: if builtins.isString d then d else if builtins.isAttrs d then d.text or "" else "";
-  # mkBefore/mkAfter leave an order wrapper around list definitions.
-  unwrap = v: if builtins.isAttrs v && (v._type or "") == "order" then v.content else v;
+  # What a raw definition, or an element of one, comes to: both may be under
+  # mkIf, mkMerge, mkForce or mkBefore ([ (lib.mkIf cond pkgs.x) ] is a list of packages).
+  resolve =
+    v:
+    let
+      type = try (v._type or "") "";
+    in
+    if type == "if" then
+      lib.optionals v.condition (resolve v.content)
+    else if type == "merge" then
+      lib.concatMap resolve v.contents
+    else if type == "override" || type == "order" then
+      resolve v.content
+    else
+      [ v ];
   pkgName = p: try (p.pname or (builtins.parseDrvName (p.name or "unknown")).name) "unknown";
   defs = opt: try (opt.definitionsWithLocations or [ ]) [ ];
   defFiles = opt: lib.unique (map (d: rel d.file) (defs opt));
@@ -30,7 +43,9 @@ let
   # What the system gets, by store path: a definition taken out by name
   # (managed.json's removedPackages) is not installed, while another of the same
   # name may be (nodejs_20 replaced by nodejs_24). null when it cannot be read.
-  outPath = p: try (builtins.unsafeDiscardStringContext p.outPath) "";
+  # "or": tryEval does not catch a missing attribute, and one package without a
+  # path of its own must not hide the machine.
+  outPath = p: try (builtins.unsafeDiscardStringContext (if builtins.isAttrs p then p.outPath or "" else toString p)) "";
   installed =
     let
       ps = map outPath config.environment.systemPackages;
@@ -42,7 +57,7 @@ let
       version = try (toString (p.version or "")) "";
       file = rel d.file;
       installed = installed == null || installed ? ${outPath p};
-    }) (lib.toList (unwrap d.value))
+    }) (lib.concatMap resolve (lib.concatMap lib.toList (resolve d.value)))
   ) (defs options.environment.systemPackages);
   byName =
     ds:
