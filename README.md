@@ -2199,6 +2199,19 @@ machine's Packages and Home tabs say so and offer **Update managed.nix**, which 
 release's file, and `modules/managed-configs.py` next to it, for you to review in Changes. Changes you made to them by hand are replaced,
 so check the diff. A `managed.json` written for an older module stays valid. MCP: `update_managed_module`.
 
+### Updating a fleet's comin
+
+Since 22 December 2026, comin's module takes its package from `pkgs`. A fleet
+made before that needs one more line in its `flake.nix`, below
+`inputs.comin.nixosModules.comin`; the comin it has locked works with it too:
+
+```nix
+{ nixpkgs.overlays = [ inputs.comin.overlays.default ]; }
+```
+
+Without it, the next update of the comin input fails on every machine with
+"comin cannot be found in pkgs".
+
 ## Visual editing on an existing repository
 
 The starter flake loads each machine's `managed.json`. In a repository you

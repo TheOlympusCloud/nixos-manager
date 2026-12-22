@@ -29,6 +29,7 @@ let
       modules = [
         ./modules/common.nix
         inputs.comin.nixosModules.comin
+        { nixpkgs.overlays = [ inputs.comin.overlays.default ]; }
         inputs.home-manager.nixosModules.home-manager
         {
           # Two fleet modules, as managed.nix declares them.

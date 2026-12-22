@@ -11,6 +11,7 @@ let
       system = "x86_64-linux";
       modules = [
         comin.nixosModules.comin
+        { nixpkgs.overlays = [ comin.overlays.default ]; }
         ../fleet/modules/report-deployments.nix
         {
           boot.loader.grub.enable = false;
