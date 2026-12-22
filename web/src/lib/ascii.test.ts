@@ -82,6 +82,11 @@ describe('Buf.path', () => {
 })
 
 describe('frameHTML', () => {
+  it('leaves the tag out of a frame too narrow for it and the title', () => {
+    expect(frameHTML(24, 2, 'round', { title: 'Now', tag: '0 of 4 done' })).toContain('<b> Now </b>──<i> 0 of 4 done </i>')
+    expect(frameHTML(21, 2, 'round', { title: 'Now', tag: '0 of 4 done' }).split('\n')[0]).toBe('╭─<b> Now </b>' + '─'.repeat(13) + '╮')
+  })
+
   it('draws the frame of its weight with the title on the top line', () => {
     expect(frameHTML(10, 3, 'round', { title: 'Hi' })).toBe('╭─<b> Hi </b>───╮\n│        │\n╰────────╯')
     expect(frameHTML(4, 2, 'double')).toBe('╔══╗\n╚══╝')

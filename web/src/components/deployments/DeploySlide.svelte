@@ -78,7 +78,7 @@
   }
   @media (max-width: 700px) {
     li {
-      grid-template-columns: minmax(0, 1fr) 4ch max-content;
+      grid-template-columns: minmax(0, 1fr) auto max-content;
     }
     .meter,
     .what {
