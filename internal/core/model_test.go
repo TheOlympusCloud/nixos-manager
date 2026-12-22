@@ -37,6 +37,10 @@ func TestParseInputs(t *testing.T) {
 		`"type":"github","owner":"o","repo":"r","rev":"21ad96ad6a4d699a7f86c3d556aa25491194b33e"`: "21ad96a",
 		`"type":"github","owner":"NixOS","repo":"nixpkgs","ref":"nixos-26.05"`:                    "",
 		`"type":"github","owner":"o","repo":"r","ref":"v2"`:                                       "", // a branch as often as a tag
+		`"type":"github","owner":"NixOS","repo":"nix","ref":"2.24-maintenance"`:                   "",
+		`"type":"github","owner":"o","repo":"r","ref":"v2.31.1-maintenance"`:                      "",
+		`"type":"github","owner":"o","repo":"r","ref":"26.05"`:                                    "",
+		`"type":"github","owner":"o","repo":"r","ref":"v0.4"`:                                     "v0.4",
 		`"type":"github","owner":"o","repo":"r"`:                                                  "",
 	} {
 		in, err := parseInputs([]byte(`{"root":"root","nodes":{"root":{"inputs":{"x":"x"}},"x":{"locked":{"type":"github","rev":"abc"},"original":{` + original + `}}}}`))

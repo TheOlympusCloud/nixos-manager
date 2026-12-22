@@ -245,8 +245,8 @@ func (l lockRef) url() string {
 	return l.URL
 }
 
-// releaseRef is a version that names a release (v1.2.0, 0.4.1-rc1), not a branch (nixos-26.05).
-var releaseRef = regexp.MustCompile(`^v?[0-9]+(\.[0-9]+)+([-+.][0-9A-Za-z.-]+)?$`)
+// releaseRef is a version that names a release (v1.2, 0.4.1-rc1), not a branch (nixos-26.05, 26.05, 2.24-maintenance).
+var releaseRef = regexp.MustCompile(`^(v[0-9]+(\.[0-9]+)+|[0-9]+(\.[0-9]+){2,})([-.]?(rc|beta|alpha|pre)[0-9A-Za-z.-]*)?$`)
 
 // pinned is the tag or revision an input is held at, "" when it follows a branch.
 func (l lockRef) pinned() string {
