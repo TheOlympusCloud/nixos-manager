@@ -42,17 +42,17 @@ func TestOwnHomeOptionsWithRealNix(t *testing.T) {
 		t.Fatalf("lock: %s", info.Output)
 	}
 	name := "home-manager.users.pablo.olympus.example.enable"
-	hits, j, err := s.Jobs.SearchOptions(ctx, "ct", "olympus", 50)
+	hits, j, err := s.Jobs.SearchOptions(ctx, "ct", "olympus.example", 50)
 	ok(t, err)
 	if hits == nil {
 		if info := wait40(t, j); info.State != "passed" {
 			t.Fatalf("options of ct: %s", info.Output)
 		}
-		hits, _, err = s.Jobs.SearchOptions(ctx, "ct", "olympus", 50)
+		hits, _, err = s.Jobs.SearchOptions(ctx, "ct", "olympus.example", 50)
 		ok(t, err)
 	}
 	if len(hits) != 1 || hits[0].Name != name || hits[0].Type != "boolean" {
-		t.Fatalf("search olympus: %+v", hits)
+		t.Fatalf("search olympus.example: %+v", hits)
 	}
 	// home-manager's own options too: its NixOS module hides them from the docs (visible = "shallow").
 	if hits, _, _ := s.Jobs.SearchOptions(ctx, "ct", "home-manager.users.pablo.programs.git.enable", 5); len(hits) == 0 || hits[0].Name != "home-manager.users.pablo.programs.git.enable" {
