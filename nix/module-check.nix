@@ -35,6 +35,7 @@ let
                 email = "you@example.com";
               };
               passwordHashFile = "/var/lib/secrets/nixos-manager-password";
+              selfUpdate.enable = true;
             };
             environment.systemPackages = [ config.services.nixos-manager.package ];
 
@@ -58,12 +59,14 @@ let
     nix.gc.automatic = false;
     nix.settings.min-free = 0;
     services.nixos-manager.minFreeGiB = 5;
+    services.nixos-manager.selfUpdate.enable = lib.mkForce false;
     systemd.services.nixos-manager.serviceConfig.MemoryMax = "4G";
     systemd.services.nixos-manager-gc.enable = false;
   };
   warns = m: lib.any (lib.hasInfix "checks build nothing") m.config.warnings;
   inherit (system) config;
   service = config.systemd.services.nixos-manager;
+  update = config.systemd.services.nixos-manager-update;
   path = service.environment.PATH;
   # hasInfix matches with a regex, and a regex may not refer to a store path: compare the plain text.
   onPath = p: lib.hasInfix (builtins.unsafeDiscardStringContext "${lib.getBin p}/bin") path;
@@ -116,6 +119,16 @@ let
       && lib.toList config.systemd.timers.nixos-manager-gc.timerConfig.OnCalendar == [ "*:0/10" ]
       && lib.hasInfix "-lt ${toString (3 * 1024 * 1024 * 1024)} ]" config.systemd.services.nixos-manager-gc.script
       && lib.hasInfix "nix-collect-garbage" config.systemd.services.nixos-manager-gc.script;
+    "the file the server writes starts the update" =
+      config.systemd.paths.nixos-manager-update.pathConfig.PathChanged
+      == "${service.environment.NIXMGR_DATA}/update-request";
+    "the server reads where the update writes" =
+      service.environment.NIXMGR_SELF_UPDATE == "/run/${update.serviceConfig.RuntimeDirectory}";
+    "the update survives the switch it makes" = !update.restartIfChanged;
+    "no update service unless asked" =
+      !(own.config.systemd.services ? nixos-manager-update)
+      && !(own.config.systemd.paths ? nixos-manager-update)
+      && !(own.config.systemd.services.nixos-manager.environment ? NIXMGR_SELF_UPDATE);
     "a host overrides the limits, the threshold and the low-space collection" =
       own.config.systemd.services.nixos-manager.serviceConfig.MemoryMax == "4G"
       && own.config.systemd.services.nixos-manager.serviceConfig.CPUWeight == 20
@@ -136,8 +149,10 @@ if failed != [ ] then
   throw "services.nixos-manager module check failed: ${lib.concatStringsSep ", " failed}"
 else
   # The key script as systemd runs it: the first start makes the key, a restart keeps it, and a lost
-  # public key is derived again from the secret one.
+  # public key is derived again from the secret one. The update's script only has to build, which runs
+  # ShellCheck on it; ./selfupdate_test.go runs it.
   pkgs.runCommand "nixos-manager-module-check" { } ''
+    test -x ${update.serviceConfig.ExecStart}
     export HOME=$TMPDIR STATE_DIRECTORY=$TMPDIR/cache
     mkdir -m 755 "$STATE_DIRECTORY"
     ${makeKey}
