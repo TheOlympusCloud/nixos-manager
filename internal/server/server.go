@@ -47,6 +47,8 @@ type Server struct {
 	Forgejo *core.Forgejo  // Settings → Forgejo and the push webhook; nil turns them off
 	Notify  *core.Notifier // Settings → Notifications; nil turns them off
 
+	SelfUpdate *core.SelfUpdate // the update of nixos-manager itself; nil turns it off
+
 	// TrustedProxies are reverse proxies, besides loopback, whose X-Forwarded-For
 	// names the client for the login limits (e.g. the Docker gateway).
 	TrustedProxies []netip.Prefix
@@ -81,9 +83,9 @@ func (s *Server) Handler() http.Handler {
 }
 
 // tokenRoutes are the API routes an API token may call, with the scope each
-// needs. Every other route (tokens, Settings, the update schedule, the report
-// token and storing the report tokens as secrets, the editor's language
-// server) needs the web UI login.
+// needs. Every other route (tokens, Settings, the update schedule, the update
+// of nixos-manager itself, the report token and storing the report tokens as
+// secrets, the editor's language server) needs the web UI login.
 var tokenRoutes = map[string]auth.Scope{
 	"/api/": auth.ScopeRead, // no such route: 404
 
@@ -457,6 +459,7 @@ func (s *Server) apiMux() *http.ServeMux {
 	s.notifyRoutes(api)
 	s.secretRoutes(api)
 	s.updateRoutes(api)
+	s.selfUpdateRoutes(api)
 	s.isoRoutes(api)
 	api.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no such API route")
