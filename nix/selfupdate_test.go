@@ -197,6 +197,14 @@ func TestSelfUpdateEndsWhenGoingBackFails(t *testing.T) {
 	}
 }
 
+// The host's proxy is for the downloads, not for asking this host's own server.
+func TestSelfUpdateAsksItsServerWithoutTheProxy(t *testing.T) {
+	h := newHost(t, "install; activate", 200)
+	h.env = append(h.env, "http_proxy=http://127.0.0.1:9", "no_proxy=", "NO_PROXY=")
+	h.run(t)
+	h.is(t, "done", "new", "new")
+}
+
 // Killed at any point (stopped by hand, out of memory), it is undone all the same.
 func TestSelfUpdateIsUndoneWhenKilled(t *testing.T) {
 	hang := "; touch reached; sleep 60"

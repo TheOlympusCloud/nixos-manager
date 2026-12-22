@@ -62,8 +62,9 @@ update() {
   fi
 
   state checking
-  if ! curl --silent --show-error --fail --output /dev/null --max-time 10 \
-    --retry 45 --retry-delay 2 --retry-all-errors "$url"; then
+  # Past any proxy, which is for the downloads.
+  if ! curl --silent --show-error --fail --output /dev/null --noproxy '*' --max-time 10 \
+    --retry 45 --retry-delay 2 --retry-max-time 90 --retry-all-errors "$url"; then
     echo "The new version does not answer at $url."
     exit 1
   fi
