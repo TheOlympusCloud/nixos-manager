@@ -80,9 +80,12 @@ func percent(step string, p ProgressIn) int {
 // switches after "built".
 func (r DeployReport) ends() bool { return r.Status != "built" }
 
-// recordProgress keeps a valid progress report; d.mu must be held.
+// recordProgress keeps a valid progress report, unless its deployment has ended;
+// d.mu must be held. comin builds a generation again after a failure, but never
+// switches to it again by itself, and says it still deploys while the report runs.
 func (d *Deployments) recordProgress(in ReportIn, at time.Time) {
-	if rs := d.reports[in.Host]; len(rs) > 0 && rs[0].ends() && rs[0].Generation == in.Generation && at.Sub(d.live[in.Host].Seen) < progressLate {
+	if rs := d.reports[in.Host]; len(rs) > 0 && rs[0].ends() && rs[0].Generation == in.Generation &&
+		(rs[0].Phase == "deploy" && in.Status == "deploy" || at.Sub(rs[0].arrived()) < progressLate) {
 		return
 	}
 	p := Progress{ProgressIn: *in.Progress, Commit: in.Commit, Generation: in.Generation, Step: in.Status, Percent: percent(in.Status, *in.Progress), Started: at, At: at}

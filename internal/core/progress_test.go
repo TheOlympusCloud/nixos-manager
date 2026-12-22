@@ -85,6 +85,28 @@ func TestProgressIsShownUntilTheDeploymentEnds(t *testing.T) {
 	if of(at.Add(2*progressLate)) == nil {
 		t.Fatal("no progress of the second attempt")
 	}
+	// A heartbeat just before it says nothing about that failure.
+	at = at.Add(time.Hour)
+	ok(t, d.Record(ReportIn{Host: "pi", Commit: sha('c'), Phase: "build", Status: "failed", Generation: "g-c"}, at))
+	ok(t, d.Record(ReportIn{Host: "pi", Phase: "heartbeat"}, at.Add(time.Minute)))
+	ok(t, d.Record(step('c', "build", ProgressIn{}), at.Add(time.Minute+time.Second)))
+	if of(at.Add(time.Minute+time.Second)) == nil {
+		t.Fatal("a heartbeat hid the next attempt")
+	}
+	// comin says it still deploys until the report of a failed switch, closure
+	// included, is sent. It never deploys a generation again by itself.
+	at = at.Add(time.Hour)
+	ok(t, d.Record(ReportIn{Host: "pi", Commit: sha('d'), Status: "failed", Generation: "g-d"}, at))
+	ok(t, d.Record(step('d', "deploy", ProgressIn{}), at.Add(2*progressLate)))
+	if p := of(at.Add(2 * progressLate)); p != nil {
+		t.Fatalf("a failed switch goes on: %+v", p)
+	}
+	// The report of a build cancelled for a newer commit ends only its own progress.
+	ok(t, d.Record(step('f', "eval", ProgressIn{}), at.Add(time.Minute)))
+	ok(t, d.Record(ReportIn{Host: "pi", Commit: sha('e'), Phase: "build", Status: "failed", Generation: "g-e"}, at.Add(time.Minute)))
+	if p := of(at.Add(time.Minute)); p == nil || p.Commit != sha('f') {
+		t.Fatalf("the newer commit's progress: %+v", p)
+	}
 }
 
 func TestProgressIsValidated(t *testing.T) {

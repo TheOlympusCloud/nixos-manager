@@ -133,7 +133,8 @@ type liveState struct {
 
 // DeployReport is one report as stored.
 type DeployReport struct {
-	At         time.Time `json:"at"` // when it happened, or when it arrived if the machine did not say
+	At         time.Time `json:"at"`               // when it happened, or when it arrived if the machine did not say
+	Arrived    time.Time `json:"arrived,omitzero"` // by this server's clock; zero in reports kept before it was
 	Commit     string    `json:"commit"`
 	Ref        string    `json:"ref,omitempty"`
 	Phase      string    `json:"phase"`
@@ -143,6 +144,14 @@ type DeployReport struct {
 }
 
 func (r DeployReport) failed() bool { return r.Status == "failed" }
+
+// arrived is when this server got the report, for what depends on its own clock.
+func (r DeployReport) arrived() time.Time {
+	if r.Arrived.IsZero() {
+		return r.At
+	}
+	return r.Arrived
+}
 
 // deployed: the machine runs the commit after it (a deployment, or a build
 // that left its system unchanged). "built" is not running yet: comin switches
@@ -402,7 +411,7 @@ func (d *Deployments) Record(in ReportIn, now time.Time) error {
 		if again == 0 {
 			rest = old[1:] // comin tries a failed build again and again: its last failure is enough
 		}
-		d.reports[in.Host] = append([]DeployReport{{At: happened, Commit: in.Commit, Ref: in.Ref, Phase: in.Phase, Status: in.Status, Error: in.Error, Generation: in.Generation}}, rest[:min(len(rest), keepReports-1)]...)
+		d.reports[in.Host] = append([]DeployReport{{At: happened, Arrived: at, Commit: in.Commit, Ref: in.Ref, Phase: in.Phase, Status: in.Status, Error: in.Error, Generation: in.Generation}}, rest[:min(len(rest), keepReports-1)]...)
 	}
 	undo := func() {
 		if alive {
@@ -426,7 +435,7 @@ func (d *Deployments) Record(in ReportIn, now time.Time) error {
 			d.saveLive() // best effort: back to what the files said before
 			return err
 		}
-		if d.reports[in.Host][0].ends() {
+		if d.reports[in.Host][0].ends() && d.progress[in.Host].Commit == in.Commit { // a newer commit's goes on
 			delete(d.progress, in.Host)
 		}
 	}
@@ -758,7 +767,7 @@ func (d *Deployments) superseded(ctx context.Context, r DeployReport, tips map[s
 		return false
 	}
 	n, since, err := d.repo.CommitsBetween(ctx, r.Commit, tips[branch], refs+branch)
-	return err == nil && n > 0 && !since.After(r.At)
+	return err == nil && n > 0 && !since.After(r.arrived())
 }
 
 // maxCulprits is how many commits a failed deployment names at most.

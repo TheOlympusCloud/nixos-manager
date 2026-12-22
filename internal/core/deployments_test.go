@@ -873,7 +873,7 @@ func TestSupersededBuildsAndStalledMachines(t *testing.T) {
 		t.Helper()
 		rec(at, ReportIn{Host: host, Phase: "heartbeat", SilentAfter: 2, StalledAfter: stalledAfter})
 	}
-	for _, h := range []string{"ares", "athena", "hera", "zeus", "hermes"} {
+	for _, h := range []string{"ares", "athena", "hera", "zeus", "hermes", "late"} {
 		rec(pushed.Add(-3*time.Hour), ReportIn{Host: h, Commit: c0, Ref: "origin/main", Status: "done"})
 	}
 	// ares: A's build cancelled once B was on main, then only heartbeats.
@@ -886,7 +886,9 @@ func TestSupersededBuildsAndStalledMachines(t *testing.T) {
 	rec(pushed.Add(30*time.Second), ReportIn{Host: "zeus", Commit: b, Ref: "origin/main", Phase: "build", Status: "failed", Error: cancelledBuild})
 	// hermes: like ares, on a fleet that never flags a stalled machine.
 	rec(pushed.Add(30*time.Second), ReportIn{Host: "hermes", Commit: a, Ref: "origin/main", Phase: "build", Status: "failed", Error: cancelledBuild})
-	m := fleet("ares", "athena", "hera", "zeus", "hermes")
+	// late: like ares, by a clock that runs behind, or before this server had B.
+	rec(pushed.Add(30*time.Second), ReportIn{Host: "late", Commit: a, Ref: "origin/main", Phase: "build", Status: "failed", Error: cancelledBuild, At: pushed.Add(-5 * time.Minute).Unix()})
+	m := fleet("ares", "athena", "hera", "zeus", "hermes", "late")
 	machines := func(now time.Time) map[string]MachineDeployment {
 		t.Helper()
 		out := map[string]MachineDeployment{}
@@ -904,6 +906,9 @@ func TestSupersededBuildsAndStalledMachines(t *testing.T) {
 	}
 	if x := got["athena"]; x.State != "failed" || x.Failure == nil || x.Failure.Status != "failed" || len(x.Culprits) != 1 || x.Culprits[0].SHA != a {
 		t.Errorf("athena failed to build A: %+v", x)
+	}
+	if x := got["late"]; x.State != "behind" || x.Reports[0].Status != "superseded" || !x.Reports[0].At.Before(pushed) {
+		t.Errorf("late, dated before B arrived: %+v", x)
 	}
 	for _, h := range []string{"hera", "zeus"} {
 		if x := got[h]; x.State != "failed" || x.Reports[0].Status != "failed" {
