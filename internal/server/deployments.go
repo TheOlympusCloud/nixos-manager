@@ -18,6 +18,10 @@ func (s *Server) deploymentRoutes(api *http.ServeMux) {
 	api.HandleFunc("GET /api/deployments", get(func(r *http.Request) (any, error) {
 		return s.Svc.Deployments(r.Context())
 	}))
+	// Asked every 2 seconds while something deploys: no git, only what is in memory.
+	api.HandleFunc("GET /api/deployments/progress", get(func(r *http.Request) (any, error) {
+		return s.Svc.Deploys.Progress(time.Now()), nil
+	}))
 	api.HandleFunc("GET /api/deployments/token", get(func(r *http.Request) (any, error) {
 		t, err := s.Svc.Deploys.HostToken(r.URL.Query().Get("host"))
 		return map[string]string{"token": t}, err
@@ -72,9 +76,10 @@ func (s *Server) deployReport(w http.ResponseWriter, r *http.Request) {
 		respond(w, nil, err)
 		return
 	}
-	if in.Phase == "heartbeat" { // every 15 minutes from every machine: not worth a line each
-		slog.Debug("heartbeat", "host", in.Host)
-	} else {
+	switch in.Phase {
+	case "heartbeat", "progress": // every 15 minutes from every machine, or every few seconds: not worth a line each
+		slog.Debug(in.Phase, "host", in.Host)
+	default:
 		slog.Info("deployment reported", "host", in.Host, "commit", in.Commit[:12], "phase", cmp.Or(in.Phase, "deploy"), "status", in.Status)
 	}
 	// Older report scripts only look at the status, so the question costs them nothing.

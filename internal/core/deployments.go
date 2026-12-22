@@ -55,7 +55,7 @@ var (
 	reportRef  = regexp.MustCompile(`^[\x21-\x7e]{0,200}$`)
 	reportGen  = regexp.MustCompile(`^[A-Za-z0-9-]{0,64}$`)
 	// eval: comin runs no command after an evaluation, so the report script asks it (comin status) whether one failed.
-	reportOK = map[string][]string{"deploy": {"done", "failed"}, "build": {"built", "already built", "failed"}, "eval": {"failed"}, "heartbeat": {""}}
+	reportOK = map[string][]string{"deploy": {"done", "failed"}, "build": {"built", "already built", "failed"}, "eval": {"failed"}, "heartbeat": {""}, "progress": progressSteps}
 	// A store path as readlink -f gives it: Nix's base-32 hash, then the name.
 	reportPath = regexp.MustCompile(`^(/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9+._?=-]{1,180})?$`)
 )
@@ -65,7 +65,7 @@ type ReportIn struct {
 	Host       string `json:"host"`
 	Commit     string `json:"commit"`
 	Ref        string `json:"ref"`
-	Phase      string `json:"phase"` // deploy (or empty, from older comin), build or eval
+	Phase      string `json:"phase"` // deploy (or empty, from older comin), build, eval, heartbeat or progress
 	Status     string `json:"status"`
 	Error      string `json:"error"`
 	Generation string `json:"generation"`
@@ -91,6 +91,11 @@ type ReportIn struct {
 	// SendsClosure: its report script posts its closure when the reply asks
 	// (dependencies.go); older ones do not.
 	SendsClosure bool `json:"sendsClosure"`
+	// SendsProgress: in a heartbeat, its report module follows comin and
+	// reports how far a deployment is (phase progress); older ones do not.
+	SendsProgress bool `json:"sendsProgress"`
+	// Progress is, in a progress report, how far the step in Status is.
+	Progress *ProgressIn `json:"progress"`
 	// SharedToken is set by the server, never by the machine: it reported
 	// with the shared fleet token instead of its own.
 	SharedToken bool `json:"-"`
@@ -116,6 +121,8 @@ type liveState struct {
 	System      *SystemState `json:"system,omitempty"`
 	// SendsClosure: its last report came from a script that sends closures.
 	SendsClosure bool `json:"sendsClosure,omitempty"`
+	// SendsProgress: its last heartbeat came from a module that sends progress.
+	SendsProgress bool `json:"sendsProgress,omitempty"`
 	// StalledAfter: hours, from its last heartbeat; nil when its script sends none.
 	StalledAfter *int `json:"stalledAfter,omitempty"`
 }
@@ -182,6 +189,8 @@ type Deployments struct {
 	token   string                    // the shared token while it is accepted, else ""
 	reports map[string][]DeployReport // newest first
 	live    map[string]liveState
+	// progress is the deployments under way, by host; never written to disk.
+	progress map[string]Progress
 
 	closuresDir string
 	closures    map[string]*closureRecord // by host
@@ -193,7 +202,7 @@ type Deployments struct {
 func OpenDeployments(dataDir string, repo *Repo) (*Deployments, error) {
 	d := &Deployments{repo: repo, path: filepath.Join(dataDir, "deployments.json"), livePath: filepath.Join(dataDir, "heartbeats.json"),
 		keyPath: filepath.Join(dataDir, "report-key"), tokenPath: filepath.Join(dataDir, "deploy-token"), started: time.Now(),
-		reports: map[string][]DeployReport{}, live: map[string]liveState{}, closuresDir: filepath.Join(dataDir, "closures")}
+		reports: map[string][]DeployReport{}, live: map[string]liveState{}, progress: map[string]Progress{}, closuresDir: filepath.Join(dataDir, "closures")}
 	if err := d.loadClosures(); err != nil {
 		return nil, err
 	}
@@ -347,6 +356,8 @@ func (d *Deployments) Record(in ReportIn, now time.Time) error {
 		return errorf(ErrInvalid, "silentAfter must be 0 to %d hours", maxSilentAfter)
 	case in.StalledAfter != nil && (*in.StalledAfter < 0 || *in.StalledAfter > maxSilentAfter):
 		return errorf(ErrInvalid, "stalledAfter must be 0 to %d hours", maxSilentAfter)
+	case in.Phase == "progress" && (in.Progress == nil || !in.Progress.valid()):
+		return errorf(ErrInvalid, "progress must be counts from 0 to %d and the name of a store path", maxProgressItems)
 	}
 	at := now.UTC().Truncate(time.Second)
 	d.mu.Lock()
@@ -356,10 +367,16 @@ func (d *Deployments) Record(in ReportIn, now time.Time) error {
 	if !known && !alive && d.machines() >= maxReporters {
 		return errorf(ErrInvalid, "already keeping reports of %d machines", maxReporters)
 	}
+	if in.Phase == "progress" {
+		if known || alive { // with the shared token, a machine could invent others
+			d.recordProgress(in, at)
+		}
+		return nil
+	}
 	l := oldLive
 	l.Seen, l.SharedToken, l.SendsClosure = at, in.SharedToken, in.SendsClosure
 	if beat {
-		l.Beat, l.SilentAfter, l.StalledAfter = at, in.SilentAfter, in.StalledAfter
+		l.Beat, l.SilentAfter, l.StalledAfter, l.SendsProgress = at, in.SilentAfter, in.StalledAfter, in.SendsProgress
 	}
 	if in.Current != "" {
 		l.System = &SystemState{At: at, Current: in.Current, Booted: in.Booted, Profile: in.Profile, Reboot: in.Reboot, Switched: in.Switched}
@@ -389,6 +406,9 @@ func (d *Deployments) Record(in ReportIn, now time.Time) error {
 			undo()
 			d.saveLive() // best effort: back to what the files said before
 			return err
+		}
+		if d.reports[in.Host][0].ends() {
+			delete(d.progress, in.Host)
 		}
 	}
 	return nil
@@ -467,6 +487,10 @@ type MachineDeployment struct {
 	StalledAfter int `json:"stalledAfter"`
 	// SharedToken: its last report used the shared fleet token, not its own.
 	SharedToken bool `json:"sharedToken,omitempty"`
+	// Progress is the deployment under way there; nil when there is none, or
+	// when its report module sends no progress (SendsProgress).
+	Progress      *Progress `json:"progress,omitempty"`
+	SendsProgress bool      `json:"sendsProgress"`
 	// System is what it last said it runs, boots and boots next.
 	System *SystemState `json:"system,omitempty"`
 	// Expected is the system Commit builds, as comin evaluates it; "" while
@@ -558,6 +582,7 @@ func (d *Deployments) Overview(ctx context.Context, model *Model, now time.Time)
 			}
 		}
 	}
+	progress := d.Progress(now)
 	hosts := hostNames(model)
 	for h := range reports {
 		hosts = append(hosts, h)
@@ -611,6 +636,10 @@ func (d *Deployments) Overview(ctx context.Context, model *Model, now time.Time)
 			m.LastSeen = l.Seen
 		}
 		m.Heartbeats, m.SharedToken, m.System = !l.Beat.IsZero(), l.SharedToken && ov.SharedToken, l.System
+		m.SendsProgress = l.SendsProgress
+		if p, ok := progress[h]; ok {
+			m.Progress = &p
+		}
 		if i := slices.IndexFunc(m.Reports, DeployReport.deployed); i >= 0 {
 			m.Commit, m.DeployedAt = m.Reports[i].Commit, m.Reports[i].At
 		}
@@ -662,7 +691,8 @@ func (d *Deployments) Overview(ctx context.Context, model *Model, now time.Time)
 		if l.StalledAfter != nil {
 			m.StalledAfter = *l.StalledAfter
 		}
-		if m.State == "behind" && m.Heartbeats && !m.Silent && m.StalledAfter > 0 &&
+		deploying := m.Progress != nil && m.Progress.Commit == m.Target
+		if m.State == "behind" && !deploying && m.Heartbeats && !m.Silent && m.StalledAfter > 0 &&
 			!slices.ContainsFunc(m.Reports, func(r DeployReport) bool { return r.Commit == m.Target }) {
 			if at := d.repo.arrived(ctx, refs+m.Branch); !at.IsZero() && now.Sub(at) > time.Duration(m.StalledAfter)*time.Hour {
 				m.State = "stalled"
@@ -825,6 +855,7 @@ func (d *Deployments) Forget(hosts ...string) error {
 			oldLive[h] = l
 			delete(d.live, h)
 		}
+		delete(d.progress, h)
 		if c, ok := d.closures[h]; ok {
 			oldClosures[h] = c
 			delete(d.closures, h)

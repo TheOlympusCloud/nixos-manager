@@ -564,7 +564,7 @@ func deployEvents(m *Model, ov DeployOverview, now time.Time) []Event {
 			out = append(out, Event{Key: "deploy-failed:" + d.Host + ":" + f.Commit, Kind: "deploy-failed", Severity: "error", Hosts: hosts, Link: "#/deployments",
 				Title: fmt.Sprintf("%s failed to %s %.7s", d.Host, what, f.Commit), Message: msg})
 		}
-		if d.State == "behind" && !d.Silent && now.Sub(d.BehindSince) > behindAfter {
+		if d.State == "behind" && !d.Silent && d.Progress == nil && now.Sub(d.BehindSince) > behindAfter {
 			out = append(out, Event{Key: "deploy-stuck:" + d.Host, Kind: "deploy-stuck", Severity: "warning", Hosts: hosts, Link: "#/deployments",
 				Title: fmt.Sprintf("%s has not caught up for over an hour", d.Host),
 				Message: fmt.Sprintf("It runs %.7s, %d commit%s behind %s. comin may fail to evaluate or build the new one, or cannot reach Forgejo: journalctl -u comin on %s says why.",

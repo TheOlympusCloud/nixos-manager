@@ -532,7 +532,7 @@ func deployInsights(m *Model, deploys []MachineDeployment, now time.Time) []Insi
 			out = append(out, Insight{ID: "deploy-stalled:" + d.Host, Severity: "warning", Hosts: []string{d.Host}, Link: "#/deployments",
 				Title:  fmt.Sprintf("comin on %s did not pick up %.7s", d.Host, d.Target),
 				Detail: stalledDetail(d)})
-		case d.State == "behind" && !d.Silent && now.Sub(d.BehindSince) > behindAfter: // silent says why it is behind
+		case d.State == "behind" && !d.Silent && d.Progress == nil && now.Sub(d.BehindSince) > behindAfter: // silent says why it is behind
 			behind = append(behind, d.Host)
 		case d.State == "never" && d.LastSeen.IsZero():
 			never = append(never, d.Host)

@@ -303,3 +303,32 @@ func TestClosureRefusesTheSharedToken(t *testing.T) {
 		t.Fatalf("closure with the shared token: %d", code)
 	}
 }
+
+// A machine's progress reaches the console while it deploys, and ends with the deployment's report.
+func TestDeploymentProgressOverHTTP(t *testing.T) {
+	e := newEnv(t)
+	d := withDeploys(t, e)
+	tok, _ := d.HostToken("pi")
+	sha := strings.Repeat("a", 40)
+	post := func(body string) {
+		t.Helper()
+		if code := report(t, e, tok, "application/json", body); code != 204 {
+			t.Fatalf("%s: %d", body, code)
+		}
+	}
+	post(`{"host":"pi","phase":"heartbeat","silentAfter":2,"sendsProgress":true}`)
+	post(`{"host":"pi","commit":"` + sha + `","phase":"progress","status":"build","generation":"g-1","progress":{"built":5,"toBuild":8,"fetched":0,"toFetch":0,"item":"psysonic-1.2"}}`)
+	if code := e.do(t, "GET", "/api/deployments/progress", nil, nil); code != 401 {
+		t.Fatalf("progress without a session: %d", code)
+	}
+	e.login(t)
+	var got map[string]core.Progress
+	if code := e.do(t, "GET", "/api/deployments/progress", nil, &got); code != 200 || got["pi"].Percent != 50 || got["pi"].Item != "psysonic-1.2" || got["pi"].Commit != sha {
+		t.Fatalf("progress: %d %+v", code, got)
+	}
+	post(`{"host":"pi","commit":"` + sha + `","status":"done","generation":"g-1"}`)
+	got = nil
+	if code := e.do(t, "GET", "/api/deployments/progress", nil, &got); code != 200 || got == nil || len(got) != 0 {
+		t.Fatalf("after the deployment: %d %+v", code, got)
+	}
+}
