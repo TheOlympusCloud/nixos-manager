@@ -5,14 +5,17 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // reporter writes the command report-deployments.nix builds: writeShellApplication's
@@ -30,7 +33,9 @@ func reporter(t *testing.T, url, tokenFile, stateDir, root string) string {
 		t.Fatal(err)
 	}
 	script := "#!/usr/bin/env bash\nset -o errexit\nset -o nounset\nset -o pipefail\n" +
-		"url='" + url + "'\ntoken_file='" + tokenFile + "'\nhost='pi'\nstate_dir='" + stateDir + "'\nsilent_after=2\nstalled_after=5\nroot='" + root + "'\n" + string(body)
+		"url='" + url + "'\ntoken_file='" + tokenFile + "'\nhost='pi'\nstate_dir='" + stateDir + "'\nsilent_after=2\nstalled_after=5\nroot='" + root + "'\n" +
+		// Never this computer's failed units: the ones a test gives, if any.
+		"systemctl() { if [[ $* == 'list-units --failed --plain --no-legend --full' ]] && type -P failed-units >/dev/null; then failed-units; fi; }\n" + string(body)
 	p := filepath.Join(t.TempDir(), "report-deployment")
 	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -124,6 +129,10 @@ func TestReportDeploymentScript(t *testing.T) {
 	run("COMIN_GIT_SHA="+sha, "COMIN_STATUS=failed", "COMIN_GIT_REF=origin/main", "COMIN_GENERATION=5f1c",
 		"COMIN_ERROR_MSG=error: \"quoted\"\nsecond line")
 	s := <-got
+	if at, _ := s.body["at"].(float64); math.Abs(time.Since(time.Unix(int64(at), 0)).Seconds()) > 60 {
+		t.Errorf("happened at %v", s.body["at"])
+	}
+	delete(s.body, "at")
 	want := map[string]any{"host": "pi", "commit": sha, "phase": "deploy", "status": "failed", "ref": "origin/main",
 		"generation": "5f1c", "error": "error: \"quoted\"\nsecond line",
 		"current": "/nix/store/" + sys, "booted": "/nix/store/" + sys, "profile": "", "switched": "", "reboot": false, "sendsClosure": true} // no boot loader under root
@@ -532,6 +541,72 @@ func TestReportCarriesCominsLog(t *testing.T) {
 	if e := run(cominLog, "COMIN_PHASE=build", "COMIN_STATUS=built", "COMIN_GIT_SHA="+sha, "COMIN_GENERATION=5f1c"); e != "" {
 		t.Fatalf("a build that worked carries %q", e)
 	}
+}
+
+// The error that matters is often far from the end: Nix lists everything that
+// needed the package that failed, and a switch prints the status of each unit.
+func TestReportKeepsTheFirstErrorAndTheFailedUnits(t *testing.T) {
+	srv, got, _ := fakeManager(t)
+	dir := t.TempDir()
+	tokenFile := filepath.Join(dir, "token")
+	os.WriteFile(tokenFile, []byte("nxh_secret"), 0o600)
+	script := reporter(t, srv.URL, tokenFile, filepath.Join(dir, "state"), filepath.Join(dir, "root"))
+	report := func(phase, begins, units string, lines ...string) string {
+		t.Helper()
+		log := own(begins)
+		for _, l := range lines {
+			log += own("logs: " + l)
+		}
+		cmd := exec.Command(script)
+		cmd.Env = append(os.Environ(), stubs(t, map[string]string{"journalctl": log, "failed-units": units}), "COMIN_PHASE="+phase, "COMIN_STATUS=failed",
+			"COMIN_GIT_SHA="+commitA, "COMIN_GENERATION=5f1c", "COMIN_ERROR_MSG=exit status 4")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+		e, _ := (<-got).body["error"].(string)
+		if len(e) > 8192 { // the manager refuses the report
+			t.Fatalf("an error of %d bytes", len(e))
+		}
+		return e
+	}
+	many := func(n int, line string) (out []string) {
+		for i := range n {
+			out = append(out, fmt.Sprintf(line, i))
+		}
+		return out
+	}
+
+	e := report("build", "builder: build of generation 5f1c is starting", "", slices.Concat(many(30, "other> compiling %d"),
+		[]string{"wivrn> CMake Error: no OpenXR", `\x1b[31;1merror:\x1b[0m builder for '/nix/store/x-wivrn.drv' failed with exit code 1;`},
+		many(80, "error: 1 dependencies of derivation '/nix/store/y-%d.drv' failed to build"))...)
+	if !strings.Contains(e, "wivrn> CMake Error: no OpenXR\nerror: builder for '/nix/store/x-wivrn.drv' failed") || strings.Contains(e, "compiling 5\n") ||
+		!strings.Contains(e, "\n[…]\n") || !strings.HasSuffix(e, "y-79.drv' failed to build\n\nexit status 4") {
+		t.Errorf("a build error with 80 more after it:\n%s", e)
+	}
+
+	// Go quotes what comin logs its own way.
+	if e := report("build", "builder: build of generation 5f1c is starting", "", `\a\x1b[1mred\x1b[0m \\x1b \"q\" \U000e0001é\tb`); e != "red \\x1b \"q\" é\tb\n\nexit status 4" {
+		t.Errorf("a quoted line: %q", e)
+	}
+
+	e = report("deploy", "deployer: deploying generation 5f1c with the submitted operation switch", "",
+		append([]string{"starting the following units: a.service", "warning: the following units failed: wivrn.service, sshd.service"}, many(100, "Dec 17 pi wivrn[%d]: status")...)...)
+	if !strings.Contains(e, "the following units failed: wivrn.service, sshd.service\n") {
+		t.Errorf("a switch with failed units:\n%s", e)
+	}
+
+	// comin runs the report as soon as the switch ends: its last lines may not be in the journal yet.
+	e = report("deploy", "deployer: deploying generation 5f1c with the submitted operation switch", "wivrn.service loaded failed failed WiVRn\nsshd.service loaded failed failed SSH\n", "activating the configuration...")
+	if e != "units that failed: wivrn.service, sshd.service\n\nactivating the configuration...\n\nexit status 4" {
+		t.Errorf("failed units that the log does not name: %q", e)
+	}
+	if e := report("build", "builder: build of generation 5f1c is starting", "wivrn.service loaded failed failed WiVRn\n", "error: x"); strings.Contains(e, "wivrn") {
+		t.Errorf("a build does not start units: %q", e)
+	}
+
+	// Never more than the manager takes.
+	report("deploy", "deployer: deploying generation 5f1c with the submitted operation switch", strings.Repeat("some-long-unit-name.service loaded failed failed x\n", 200),
+		slices.Concat(many(20, "a"+strings.Repeat("é", 2000)+"%d"), []string{"error: x"}, many(90, strings.Repeat("ñ", 2000)+"%d"))...)
 }
 
 // comin runs nothing after an evaluation: "eval" asks comin status and

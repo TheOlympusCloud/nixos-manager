@@ -194,9 +194,12 @@ export function reportText(r: DeployReport): string {
   return r.status === 'done' ? 'deployed' : 'deploy failed'
 }
 
-/** The first lines of an error, for cards and table cells. */
+/** The first lines of an error, or those around what failed when more comes before it, for cards and table cells. */
 export function excerpt(error: string | undefined, lines = 4, chars = 360): string {
-  const text = (error ?? '').trim().split('\n').slice(0, lines).join('\n')
+  const all = (error ?? '').trim().split('\n')
+  const cause = all.findIndex((l) => /^\s*error:|units( that)? failed:/.test(l))
+  const from = cause < lines ? 0 : cause - Math.floor(lines / 2)
+  const text = all.slice(from, from + lines).join('\n')
   return text.length > chars ? text.slice(0, chars).trimEnd() + '…' : text
 }
 

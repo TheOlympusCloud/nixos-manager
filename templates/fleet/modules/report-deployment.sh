@@ -15,6 +15,7 @@
 # reports how far a deployment under way is.
 
 mode=${1:-comin}
+happened=$EPOCHSECONDS # what comin reports happened just now, however long the report waits
 while [[ $mode == progress && ! -r $token_file ]]; do
   sleep 60 # the service is up before the token is there
 done
@@ -217,24 +218,49 @@ send_closure() {
   return 0
 }
 
-# comin_log prints the end of what Nix printed for the failed command, at most
-# 40 lines: comin's own message is only "command '…' fails with exit status 1".
+# comin_log prints what matters of what Nix printed for the failed command:
+# comin's own message is only "command '…' fails with exit status 1". That is
+# the first error, or the units a switch could not start, with the lines around
+# it, and the end, at most 40 lines: after the first error Nix lists all that
+# needed what failed, and a switch the status of each unit.
 # comin logs each line of Nix's output as msg="logs: <line>", a Go-quoted
 # string, and begins a build or a switch with a line naming the generation, an
 # evaluation with one naming the commit: only output after the last such line
 # counts. Without one, nothing: an older command's output would mislead. jq,
 # not sed or awk, which a systemd service does not have on its PATH.
 comin_log() {
+  # comin runs this the moment the command ends, maybe before the journal has its last lines.
+  timeout 5 journalctl --sync >/dev/null 2>&1 || true
   journalctl --unit=comin.service --since=-3h --output=cat --no-pager 2>/dev/null |
     jq -nRr --arg generation "$generation" --arg commit "$commit" '
       def own: contains("msg=\"logs: ") | not;
+      # JSON has no \x1b (a colour), \a, \v or \U0001f512, which Go writes.
+      def unquote: . as $q | gsub("\\\\(?:x(?<x>[0-9a-f]{2})|(?<none>[av]|U[0-9a-f]{8})|(?<e>.))";
+          if .x then "\\u00" + .x elif .none then "" else "\\" + .e end) | try fromjson catch $q[1:-1];
+      def line: (capture("msg=(?<m>\"logs: (?:[^\"\\\\]|\\\\.)*\")") | .m | unquote) // ""
+        | ltrimstr("logs: ") | gsub("\u001b\\[[0-9;]*[A-Za-z]"; "") | .[:400];
+      def fit($bytes; less): until(length == 0 or (join("\n") | utf8bytelength) <= $bytes; less);
       [inputs] as $lines
       | [range(0; $lines | length) | select(($lines[.] | own)
           and (($generation != "" and ($lines[.] | contains($generation))) or ($lines[.] | contains($commit))))] | last
       | if . == null then empty else
-          $lines[. + 1:][] | (capture("msg=(?<m>\"logs: (?:[^\"\\\\]|\\\\.)*\")") | .m | try fromjson catch .[1:-1]) // empty
-          | ltrimstr("logs: ")
-        end' 2>/dev/null | tail -n 40 | tail -c 3000
+          [$lines[. + 1:][] | select(own | not)] as $out # decoded only where sent: a kernel build logs 50,000 lines
+          | ($out[-40:] | map(line) | fit(2500; .[1:])) as $end
+          | (($out | length) - ($end | length)) as $rest
+          | first((range(0; $rest) | select($out[.] | (contains("error:") or contains("units failed:") or contains("Activation script snippet"))
+              and (line | test("^\\s*error:|units failed:|^Activation script snippet")))), null) as $key
+          | if $key == null then $end[] else
+              ($out[([0, $key - 12] | max):$key] | map(line) | fit(1000; .[1:]))[],
+              ($out[$key:([$key + 28, $rest] | min)] | map(line) | fit(2000; .[:-1]))[],
+              (if $key + 28 < $rest then "[…]" else empty end), $end[]
+            end
+        end' 2>/dev/null
+}
+
+# failed_units prints the units that failed, "a.service, b.service", at most 400 bytes.
+failed_units() {
+  systemctl list-units --failed --plain --no-legend --full 2>/dev/null |
+    jq -nRr '[inputs | split(" ")[0] | select(. != "")] | join(", ") | .[:400]' 2>/dev/null
 }
 
 # eval_failure sets what to report when comin's latest evaluation failed and
@@ -294,16 +320,19 @@ report() {
   if [[ ! $commit =~ ^[0-9a-f]{40}$ ]]; then
     return 0
   fi
-  log=
-  if [[ $status == failed ]]; then
-    log=$(comin_log) || true # at most 3000 bytes: the manager takes 8 KiB of error
+  log='' units=''
+  if [[ $status == failed ]]; then # at most 6000 bytes with both: the manager takes 8 KiB of error
+    log=$(comin_log) || true
+    if [[ $phase == deploy ]]; then
+      units=$(failed_units) || true
+    fi
   fi
   snapshot
   body=$(jq -nc \
     --arg host "$host" --arg commit "$commit" --arg phase "$phase" --arg status "$status" \
-    --arg ref "$ref" --arg generation "$generation" --arg error "$error" --arg log "$log" "${system[@]}" \
-    '{$host, $commit, $phase, $status, ref: $ref[:200], generation: $generation[:64],
-      error: (if $log == "" then $error[:2000] else $log + "\n\n" + $error[:1000] end),
+    --argjson at "$happened" --arg ref "$ref" --arg generation "$generation" --arg error "$error" --arg log "$log" --arg units "$units" "${system[@]}" \
+    '{$host, $commit, $phase, $status, $at, ref: $ref[:200], generation: $generation[:64],
+      error: ([(if $units == "" then empty else "units that failed: " + $units end), (if $log == "" then $error[:1500] else $log, $error[:500] end)] | join("\n\n")),
       $current, $booted, $profile, $switched, $reboot, sendsClosure: true}') || return 0
   if [[ $mode == eval ]]; then # once per evaluation, delivered or not: a waiting report goes out later
     printf '%s\n' "$generation" >"$state_dir/eval-reported" || true

@@ -107,6 +107,9 @@ describe('deployments', () => {
     expect(excerpt('a\nb\nc\nd\ne')).toBe('a\nb\nc\nd')
     expect(excerpt('x'.repeat(500))).toHaveLength(361)
     expect(excerpt(undefined)).toBe('')
+    // The report has a dozen lines of the build before the error: show the lines around it.
+    const build = [...Array.from({ length: 12 }, (_, i) => `cc ${i}`), "error: builder for 'x' failed", 'error: 1 dependency']
+    expect(excerpt(build.join('\n'))).toBe("cc 10\ncc 11\nerror: builder for 'x' failed\nerror: 1 dependency")
   })
 
   it('says how what a machine runs differs from its commit', () => {
