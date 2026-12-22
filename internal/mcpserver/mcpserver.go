@@ -206,19 +206,6 @@ func cutDiff(d, rest string) string {
 	return strings.ToValidUTF8(d[:15000], "") + "\n[… the diff is cut here: " + rest + " shows the rest]\n"
 }
 
-// lastLines is the end of s: its last n lines.
-func lastLines(s string, n int) string {
-	s = strings.TrimRight(s, "\n")
-	for i := len(s) - 1; i >= 0; i-- {
-		if s[i] == '\n' {
-			if n--; n == 0 {
-				return s[i+1:]
-			}
-		}
-	}
-	return s
-}
-
 // pending is the answer of a tool whose job did not end in time.
 type pending struct {
 	ID    string `json:"id"`
@@ -463,7 +450,7 @@ func New(svc *core.Service, version string, scope auth.Scope, maxWait time.Durat
 		found := core.Insights(m, ov.Machines, svc.Addresses(ctx), svc.TipCheck(ctx, ov.Branch), time.Now())
 		return map[string][]core.Insight{"insights": append(found, svc.Jobs.DiskInsights()...)}, nil
 	})
-	tool(s, "deployments", "What each machine runs, as comin reports it after deploying: the last commit it deployed (or built and found unchanged) and when, a failure (phase eval, build or deploy) with what Nix said and comin's error, and how many commits it is behind the branch its comin follows (the main branch set in services.comin.remotes, or its testing branch, testing-<host> by default, when that is on top). A failed report that comin cancelled for a newer commit (its error ends in context canceled, with no error from Nix) has status superseded and is no failure. States: current, behind, stalled (it sends heartbeats but has reported nothing about its branch's last commit, target, for stalledAfter hours: comin dropped it; restart comin there or push a new commit), failed, unknown (its commit is not in this working copy: pull first), never (has not reported a deployment: the token or the url in modules/common.nix is missing, unless lastSeen shows its heartbeats). progress is the deployment under way there: its commit, its step (eval, build or deploy), an estimated percent, and how many derivations it has started of those to build and paths of those to fetch; none for a machine that deploys nothing now, or whose report module does not send it (sendsProgress). silent, whatever the state: no report or heartbeat for more than silentAfter hours (0: never flagged; 168 and behind for machines without heartbeats). system is what it last said it runs, boots, boots next (the boot loader's default) and comin last switched to on its main branch (switched), and whether a reboot is pending; expected is what its commit builds, as comin evaluates it, and drift is manual (it runs a system no deployment made: nixos-rebuild by hand or a rollback), restart (the deployment worked, and its system runs from the next boot: comin's operation there is boot, or another boot entry was picked) or unfinished (a switch that failed partway). branch is the main branch most machines follow and commits are its newest. Each machine also names its main and testing branch (try_on_machine pushes to the latest). culprits, for a machine whose deployment failed on its main branch, are the commits since the last one it deployed, newest first: revert_commit with rev the newest culprit and since the machine's commit stages their inverse, which rolls it back. A push is a deploy: call this after pushing to watch the machines catch up. reports are each machine's last history reports, newest first; failure keeps the last 40 lines of what Nix and comin said, and an older report's error only its last line.", func(ctx context.Context, in struct {
+	tool(s, "deployments", "What each machine runs, as comin reports it after deploying: the last commit it deployed (or built and found unchanged) and when, a failure (phase eval, build or deploy) with what Nix said around the first error and at the end, the units a switch could not start, and comin's error (40 lines; all of it with host), and how many commits it is behind the branch its comin follows (the main branch set in services.comin.remotes, or its testing branch, testing-<host> by default, when that is on top). A failed report that comin cancelled for a newer commit (its error ends in context canceled, with no error from Nix) has status superseded and is no failure. States: current, behind, stalled (it sends heartbeats but has reported nothing about its branch's last commit, target, for stalledAfter hours: comin dropped it; restart comin there or push a new commit), failed, unknown (its commit is not in this working copy: pull first), never (has not reported a deployment: the token or the url in modules/common.nix is missing, unless lastSeen shows its heartbeats). progress is the deployment under way there: its commit, its step (eval, build or deploy), an estimated percent, and how many derivations it has started of those to build and paths of those to fetch; none for a machine that deploys nothing now, or whose report module does not send it (sendsProgress). silent, whatever the state: no report or heartbeat for more than silentAfter hours (0: never flagged; 168 and behind for machines without heartbeats). system is what it last said it runs, boots, boots next (the boot loader's default) and comin last switched to on its main branch (switched), and whether a reboot is pending; expected is what its commit builds, as comin evaluates it, and drift is manual (it runs a system no deployment made: nixos-rebuild by hand or a rollback), restart (the deployment worked, and its system runs from the next boot: comin's operation there is boot, or another boot entry was picked) or unfinished (a switch that failed partway). branch is the main branch most machines follow and commits are its newest. Each machine also names its main and testing branch (try_on_machine pushes to the latest). culprits, for a machine whose deployment failed on its main branch, are the commits since the last one it deployed, newest first: revert_commit with rev the newest culprit and since the machine's commit stages their inverse, which rolls it back. A push is a deploy: call this after pushing to watch the machines catch up. reports are each machine's last history reports, newest first; failure keeps the last 40 lines of what Nix and comin said, and an older report's error only its last line.", func(ctx context.Context, in struct {
 		Host    string `json:"host,omitempty" jsonschema:"only this machine"`
 		History int    `json:"history,omitempty" jsonschema:"how many of each machine's last reports to list (default 3, at most 20)"`
 	}) (core.DeployOverview, error) {
@@ -482,12 +469,14 @@ func New(svc *core.Service, version string, scope auth.Scope, maxWait time.Durat
 			d := &ov.Machines[i]
 			if d.Failure != nil { // first: it points at its report
 				f := *d.Failure
-				f.Error = lastLines(f.Error, 40)
+				if in.Host == "" { // one machine's fits whole
+					f.Error = core.FailureLog(f.Error, 40)
+				}
 				d.Failure = &f
 			}
 			d.Reports = d.Reports[:min(len(d.Reports), history)]
 			for j := range d.Reports {
-				d.Reports[j].Error = lastLines(d.Reports[j].Error, 1)
+				d.Reports[j].Error = core.FailureLog(d.Reports[j].Error, 1)
 			}
 		}
 		return ov, nil

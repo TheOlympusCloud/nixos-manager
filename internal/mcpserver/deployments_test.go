@@ -112,12 +112,16 @@ func TestDeploymentsFits(t *testing.T) {
 		t.Fatalf("%d bytes: %.300s", n, text(res))
 	}
 	var ov core.DeployOverview
+	call(t, cs, "deployments", nil, &ov)
+	if f := ov.Machines[2].Failure; f == nil || strings.Count(f.Error, "\n") != 39 || !strings.HasPrefix(f.Error, "       > foo-20.c") || !strings.HasSuffix(f.Error, "foo-59.c:059: error: 'bar' is undeclared") {
+		t.Fatalf("one of all machines' failure log: %+v", f)
+	}
 	call(t, cs, "deployments", map[string]any{"host": "hades", "history": 5}, &ov)
 	if len(ov.Machines) != 1 || ov.Machines[0].Host != "hades" || len(ov.Machines[0].Reports) != 5 {
 		t.Fatalf("hades: %+v", ov.Machines)
 	}
 	m := ov.Machines[0]
-	if f := m.Failure; f == nil || strings.Count(f.Error, "\n") != 39 || !strings.HasPrefix(f.Error, "       > foo-20.c") || !strings.HasSuffix(f.Error, "foo-59.c:059: error: 'bar' is undeclared") {
+	if f := m.Failure; f == nil || !strings.HasPrefix(f.Error, "report 19\n       > foo-00.c") || !strings.HasSuffix(f.Error, "foo-59.c:059: error: 'bar' is undeclared\n") {
 		t.Fatalf("failure log: %+v", f)
 	}
 	if e := m.Reports[1].Error; strings.Contains(e, "\n") || !strings.Contains(e, "foo-59") {

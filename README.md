@@ -740,8 +740,7 @@ leaves the validation to the machines, which build their systems anyway;
 - Each machine validates the commit when comin pulls it: comin evaluates and
   builds it first and switches only when that worked, so a machine whose build
   fails keeps the system it runs. Its report says so in **Deployments**, Health
-  and the notifications, with the end of comin's log, where Nix says what
-  failed. comin runs nothing after an evaluation that fails, so the report
+  and the notifications, with what Nix said about it in comin's log. comin runs nothing after an evaluation that fails, so the report
   module asks it every 2 minutes (`comin status --json`, on comin versions
   that have it) and reports such a commit once. A machine that is off shows
   as pending (behind) and validates the commit when it is back.
@@ -1012,6 +1011,23 @@ the machine page has the same in its **Deployment** card, and the fleet graph
 marks each machine deployed, behind, failed or silent. **Health** flags a failed
 deployment, a machine behind for over an hour, and one that stopped reporting.
 
+**Deploying now.** While a machine deploys, the view starts with one line for
+each machine: a bar, the percentage done, how much is left, and what it does
+now (evaluating, *building 3 of 12 · linux-6.18*, switching). The machine page
+has the same bar, and the navigation a dot. The machines report it as it
+happens, every 2 seconds at most, and the page asks as often, so it is at most
+a few seconds late. The percentage is an estimate:
+
+- evaluating is 5 %, and switching starts at 90 %: comin says when each
+  begins, not how far it is;
+- between them it is the derivations started of those to build and the paths
+  started of those to fetch, as Nix announces them. Each counts the same, so
+  the bar stands still while one large package builds: the text says which.
+
+It is kept in memory only, and goes away when the deployment ends or after 90
+seconds without news. A machine needs version 3 of the
+[report module](#deployments); an older one shows as before.
+
 **Builds comin cancelled.** comin cancels a running build when a newer commit
 arrives, and reports the cancelled one as failed, with only `context canceled`
 as the error. Such a report shows as cancelled for a newer commit
@@ -1060,9 +1076,11 @@ own job lane, and compares it with what the machine says it runs:
 - **Changed by hand**: it runs a system that neither its commit builds nor it
   boots into from comin, after a `nixos-rebuild` on the machine or a rollback.
   comin replaces it with the next commit that changes the machine.
-- **Switch unfinished**: comin installed the commit's system as the boot
-  default but it does not run, or a switch failed partway and left the failed
-  commit's system running.
+- **After a restart**: the deployment worked, and its system is installed but
+  runs from the next boot: comin's `operation` for the branch is `boot`, or the
+  machine was started with another boot entry.
+- **Switch unfinished**: a switch failed partway and left the failed commit's
+  system running.
 - **Reboot pending**: the running kernel, its modules or the initrd are not the
   booted ones.
 
@@ -1117,9 +1135,10 @@ file. The next release no longer accepts it.
 comin versions that have it, `postBuildCommand`, which also reports failed
 builds and commits that leave a machine unchanged. Without it, a machine whose
 configuration a commit does not change looks behind until a commit does change
-it. A failure carries the end of comin's log (`journalctl -u comin`: the last
-40 lines Nix printed for that command), since comin's own message only says
-which command failed. comin runs no command after an evaluation, so a timer,
+it. A failure carries what matters of comin's log for that command
+(`journalctl -u comin`), since comin's own message only says which command
+failed: the lines around the first error, the last 40, and after a failed
+switch the units that failed. comin runs no command after an evaluation, so a timer,
 `nixos-manager-eval-check.timer`, asks it every 2 minutes (`comin status
 --json`) whether its latest evaluation failed, and reports that commit once; a
 comin without `status --json` reports nothing there. A systemd timer, `nixos-manager-heartbeat.timer`, sends the heartbeat. The
@@ -1127,8 +1146,12 @@ hook posts with `curl` to `/api/deployments/report`, does nothing without the
 token file, and never fails a deployment. Reports that cannot be delivered
 (nixos-manager is down, say) wait in order in
 `/var/lib/nixos-manager-report/pending.jsonl` (the newest 20), and the next
-heartbeat or comin report sends them first. A report sent late is dated when
-it arrives, so **Deployed** can be later than the switch itself.
+heartbeat or comin report sends them first. Each says when it happened, by the
+machine's clock (one that is ahead, or more than 90 days behind, is not
+believed: the report is then dated when it arrives), and one that arrives twice
+is kept once. A build comin tries again, every 30 seconds by default, keeps its
+last failure only. The service `nixos-manager-progress` follows comin's journal
+and reports how far a deployment under way is; those reports never wait.
 nixos-manager keeps the last 20 reports per machine in
 `$NIXMGR_DATA/deployments.json`, and what each machine's latest report or
 heartbeat said in `$NIXMGR_DATA/heartbeats.json`. The reports of a machine that is no longer in the
@@ -1596,8 +1619,9 @@ that waits for a job takes `wait`, the seconds to wait, at most and by default
   evaluation or index is not kept: the next request starts it again.
 
 Results stay under the 20 KB some clients cut a tool result at:
-`deployments` takes `host` and `history` (reports per machine, default 3; the
-failure keeps the last 40 lines of its log, older reports the last line),
+`deployments` takes `host` and `history` (reports per machine, default 3; a
+failure keeps 40 lines of its log, from just before the error, or all of it
+with `host`; older reports the line with the error),
 `model_diff` takes a `host`, `host_details` a `package` filter,
 `log` lists 30 commits unless given a `limit`, `search_options` 20 options,
 `machine_dependencies` 10 entries and `fleet_dependencies` 100 rows, and the
@@ -1646,11 +1670,13 @@ commit message may not bring its own `Via` trailer.
 
 ## Upgrading
 
-From a version before cancelled builds and stalled machines: update the
-report module from Health (version 3), then commit and push it. Older copies
-read what a machine boots next from `/nix/var/nix/profiles/system`, which
-comin never sets, so Deployments showed the system `nixos-rebuild` last
-installed there; they also send no `stalledAfter`, so 3 hours applies.
+From a version before cancelled builds, stalled machines and **Deploying now**:
+update the server first, then the report module from Health (version 3), and
+commit and push it. The deployment that brings it to a machine is the last one
+without a percentage there. Older copies read what a machine boots next from
+`/nix/var/nix/profiles/system`, which comin never sets, so Deployments showed
+the system `nixos-rebuild` last installed there; they also send no
+`stalledAfter`, so 3 hours applies, and only the last 40 lines of a failure.
 
 From a version before the server kept its own footprint small:
 

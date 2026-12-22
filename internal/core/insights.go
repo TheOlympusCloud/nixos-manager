@@ -481,6 +481,18 @@ func stalledDetail(d MachineDeployment) string {
 // causeLine is the line of a failure's log that says what failed; the build's own output comes before it.
 var causeLine = regexp.MustCompile(`^\s*error:.*\S|units( that)? failed:`)
 
+// FailureLog is n lines of a failure's log, from a few before the one that says
+// what failed, or the last ones when none does.
+func FailureLog(log string, n int) string {
+	lines := strings.Split(strings.TrimRight(log, "\n"), "\n")
+	from := len(lines) - n
+	if cause := slices.IndexFunc(lines, causeLine.MatchString); cause >= 0 {
+		from = min(from, cause-n/4)
+	}
+	from = max(0, from)
+	return strings.Join(lines[from:min(len(lines), from+n)], "\n")
+}
+
 // deployInsights flags fleet machines whose last deployment failed, that lag
 // behind their branch, that stopped reporting, or that report without
 // heartbeats.

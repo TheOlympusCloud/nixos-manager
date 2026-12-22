@@ -4,7 +4,7 @@
 # variables describing it; a timer runs it with "heartbeat" every 15 minutes,
 # and another with "eval" every 2 minutes, which reports once a commit comin
 # could not evaluate (comin runs no command after an evaluation). A failure
-# carries the end of comin's log, where Nix says what failed. Every report
+# carries what Nix said about it in comin's log. Every report
 # says which system the machine runs, booted, boots next and comin last
 # switched to.
 # Reports that cannot be delivered wait, in order, in $state_dir/pending.jsonl;

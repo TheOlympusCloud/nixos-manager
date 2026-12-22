@@ -249,6 +249,26 @@ func TestDeployInsights(t *testing.T) {
 	}
 }
 
+func TestFailureLog(t *testing.T) {
+	long := "cc 0\ncc 1\ncc 2\ncc 3\nerror: builder for 'x' failed\nerror: 1 dependency\nerror: 2 dependencies\n\ncomin says no\n"
+	for _, c := range []struct {
+		log  string
+		n    int
+		want string
+	}{
+		{long, 1, "error: builder for 'x' failed"},
+		{long, 4, "cc 3\nerror: builder for 'x' failed\nerror: 1 dependency\nerror: 2 dependencies"},
+		{long, 40, strings.TrimRight(long, "\n")},
+		{"units that failed: a.service\n\nstarting\n\nexit status 4", 1, "units that failed: a.service"},
+		{"a\nb\nc", 2, "b\nc"}, // nothing says what failed: the end
+		{"", 1, ""},
+	} {
+		if got := FailureLog(c.log, c.n); got != c.want {
+			t.Errorf("%d lines of %q: %q, want %q", c.n, c.log, got, c.want)
+		}
+	}
+}
+
 // Pushes only deploy machines whose comin pulls the repository this console pushes to.
 func TestCominInsights(t *testing.T) {
 	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
