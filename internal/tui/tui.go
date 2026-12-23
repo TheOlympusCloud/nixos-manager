@@ -1,0 +1,35 @@
+// Package tui is the console in the terminal: everything the web page does,
+// through the same API of the same server.
+package tui
+
+import (
+	"os"
+	"path/filepath"
+
+	"github.com/TheOlympusCloud/nixos-manager/internal/tui/api"
+	"github.com/TheOlympusCloud/nixos-manager/internal/tui/app"
+)
+
+// New is a console of the nixos-manager at an address; state is the folder that
+// keeps this user's session and choices.
+func New(address, state string) (*app.App, error) {
+	c, err := api.New(address, state)
+	if err != nil {
+		return nil, err
+	}
+	a := app.New(c, state)
+	a.Views = map[string]func(*app.App) app.View{}
+	return a, nil
+}
+
+// StateDir is where a user's session and choices are kept.
+func StateDir() (string, error) {
+	if dir := os.Getenv("XDG_STATE_HOME"); filepath.IsAbs(dir) {
+		return filepath.Join(dir, "nixos-manager-tui"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".local", "state", "nixos-manager-tui"), nil
+}
