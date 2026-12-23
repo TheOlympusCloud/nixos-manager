@@ -1,0 +1,205 @@
+package app_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/TheOlympusCloud/nixos-manager/internal/core"
+	"github.com/TheOlympusCloud/nixos-manager/internal/tui"
+	"github.com/TheOlympusCloud/nixos-manager/internal/tui/app"
+	"github.com/TheOlympusCloud/nixos-manager/internal/tui/tuitest"
+)
+
+func TestMain(m *testing.M) { tuitest.Main(m) }
+
+// start is a console of a server that nobody logged in to yet.
+func start(t *testing.T, c *tuitest.Console, address string) {
+	t.Helper()
+	a, err := tui.New(address, c.State)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Driver = app.Drive(a, 140, 50, func(string) error { return nil })
+	t.Cleanup(a.Close)
+}
+
+func TestLogin(t *testing.T) {
+	t.Parallel()
+	c := tuitest.Serve(t)
+	start(t, c, c.URL)
+	c.Wait("Password ›")
+	c.Type("not it")
+	c.Lacks("not it")
+	c.Press("enter")
+	c.Has("Wrong password.")
+	for range "not it" {
+		c.Press("backspace")
+	}
+	c.Type(tuitest.Password)
+	c.Press("enter")
+	c.Wait("3/4 OK")
+
+	// The next start does not ask again; the state folder does not hold the password.
+	start(t, c, c.URL)
+	c.Wait("3/4 OK")
+	if b, _ := os.ReadFile(filepath.Join(c.State, "session.json")); len(b) == 0 || strings.Contains(string(b), `"`+tuitest.Password+`"`) {
+		t.Errorf("kept %s", b)
+	}
+
+	// A session the server ended leads back to the login, and after it to the same view.
+	c.Go("health")
+	c.Do(func(a *app.App) { a.API.Logout(); a.RefreshStatus() })
+	c.Wait("Password ›")
+	c.Type(tuitest.Password)
+	c.Press("enter")
+	c.Wait("NEEDS ATTENTION")
+
+	c.Do((*app.App).LogOut)
+	c.Has("Password ›")
+	start(t, c, c.URL)
+	c.Wait("Password ›")
+}
+
+// A server that goes away is said once, and the console goes on when it is back.
+func TestOffline(t *testing.T) {
+	t.Parallel()
+	c := tuitest.Serve(t)
+	to, _ := url.Parse(c.URL)
+	proxy := httputil.NewSingleHostReverseProxy(to)
+	var gone atomic.Bool
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if gone.Load() {
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			conn.Close()
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(front.Close)
+	gone.Store(true)
+	start(t, c, front.URL)
+	c.Wait("Cannot reach " + front.URL)
+	gone.Store(false)
+	c.Wait("Password ›")
+	c.Type(tuitest.Password)
+	c.Press("enter")
+	c.Wait("3/4 OK")
+
+	gone.Store(true)
+	c.Do((*app.App).RefreshStatus)
+	c.Do((*app.App).RefreshTree)
+	c.Wait("Trying again…")
+	if n := strings.Count(c.Screen(), "✖ Cannot reach"); n > 2 { // the bottom line, and one message
+		t.Errorf("said %d times:\n%s", n, c.Screen())
+	}
+	gone.Store(false)
+	for i := 0; strings.Contains(c.Screen(), "Cannot reach"); i++ {
+		if i > 1000 {
+			t.Fatalf("it did not come back:\n%s", c.Screen())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// Edits made in the editor are never lost: not to somebody else's, not by quitting.
+func TestEditConflict(t *testing.T) {
+	t.Parallel()
+	c := tuitest.New(t)
+	const file = "modules/common.nix"
+	c.Editor = func(name, text string) string {
+		if name != "common.nix" {
+			t.Errorf("the editor got %s", name)
+		}
+		_, hash, err := c.Svc.Repo.Read(file)
+		if err != nil {
+			t.Error(err)
+		}
+		if _, err := c.Svc.Repo.Write(file, "{ } # theirs\n", hash); err != nil { // meanwhile, elsewhere
+			t.Error(err)
+		}
+		return text + "# mine\n"
+	}
+	c.Do(func(a *app.App) { a.EditFile(file) })
+	f := c.App.OpenedFile(file)
+	if f == nil || !f.Conflict || !f.Dirty || !strings.Contains(f.Text, "# mine") {
+		t.Fatalf("after a conflict the file is %+v", f)
+	}
+	if got := c.File(file); got != "{ } # theirs\n" {
+		t.Errorf("their edit became %q", got)
+	}
+
+	c.Go("health")
+	c.Press("q")
+	c.Has("Discard unsaved changes in " + file + "?")
+	c.Press("enter") // the harmless answer has the focus
+	c.Lacks("Discard unsaved changes")
+
+	c.Do(func(a *app.App) { a.SaveFile(f, true) })
+	if got := c.File(file); !strings.Contains(got, "# mine") || f.Dirty || f.Conflict {
+		t.Errorf("overwritten, the file is %q, %+v", got, f)
+	}
+}
+
+func TestKeys(t *testing.T) {
+	t.Parallel()
+	c := tuitest.NewSized(t, 140, 50)
+	c.Press("g", "a")
+	c.Has("λ Health")
+	c.Press("ctrl+k")
+	c.Has("Search machines, packages, options, files, actions…")
+	c.Type("worksta")
+	c.Press("enter")
+	c.Has("λ Machines › workstation")
+	c.Press("alt+left")
+	c.Has("λ Health")
+	c.Press("?")
+	c.Has("Move to the next control that way")
+	c.Press("esc")
+	c.Lacks("Move to the next control that way")
+
+	// Typing on the results goes on in the field.
+	c.Press("ctrl+k")
+	c.Type("heal")
+	c.Press("down", "x")
+	c.Has("› healx")
+	c.Press("esc")
+
+	c.Press("ctrl+b")
+	c.Lacks("Deployments  ")
+	c.App.Version = "0000000"
+	c.Do(func(a *app.App) { a.LoadSelfUpdate(false) })
+	c.Has("▲ this program is 0000000, the server abc1234")
+}
+
+// The banner of an update goes on in the next row, and Esc does not reach what
+// is under the login.
+func TestNarrow(t *testing.T) {
+	t.Parallel()
+	c := tuitest.NewSized(t, 90, 30)
+	c.HasWith(func(a *app.App) {
+		a.Updating.Status = &core.SelfUpdateStatus{Version: "5345632", Behind: 1, Installs: true, Run: &core.SelfUpdateRun{State: "building"}}
+	}, "Updating nixos-manager:", "at the end.", "Log")
+	for _, row := range strings.Split(c.With(func(a *app.App) {
+		a.Updating.Status = nil
+		a.Overview.Machines[0].Progress = &core.Progress{Percent: 20}
+	}), "\n") {
+		if rail, _, _ := strings.Cut(strings.TrimPrefix(row, "│"), "│"); strings.Contains(rail, "…") {
+			t.Errorf("the rail is cut: %s", row)
+		}
+	}
+
+	c.Press("?")
+	c.Has("Move to the next control that way")
+	c.Do(func(a *app.App) { a.NeedLogin = true })
+	c.Press("esc")
+	c.Do(func(a *app.App) { a.NeedLogin = false })
+	c.Has("Move to the next control that way")
+}
