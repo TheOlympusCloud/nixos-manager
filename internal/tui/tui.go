@@ -11,6 +11,7 @@ import (
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/fleet"
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/machines"
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/ops"
+	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/options"
 )
 
 // New is a console of the nixos-manager at an address; state is the folder that
@@ -24,6 +25,7 @@ func New(address, state string) (*app.App, error) {
 	a.Views = map[string]func(*app.App) app.View{
 		"fleet":        fleet.Fleet,
 		"machines":     machines.Machines,
+		"options":      options.Options,
 		"health":       ops.Health,
 		"deployments":  ops.Deployments,
 		"dependencies": ops.Dependencies,
