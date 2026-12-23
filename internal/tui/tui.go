@@ -14,6 +14,7 @@ import (
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/home"
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/machine"
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/machines"
+	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/modules"
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/ops"
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/options"
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/packages"
@@ -40,6 +41,7 @@ func New(address, state string) (*app.App, error) {
 		},
 		"packages":     packages.Packages,
 		"services":     packages.Services,
+		"modules":      modules.Modules,
 		"options":      options.Options,
 		"health":       ops.Health,
 		"deployments":  ops.Deployments,
