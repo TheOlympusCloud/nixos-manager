@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
@@ -355,6 +356,19 @@ func (a *App) SetPref(name string, v any) {
 		return
 	}
 	a.prefs[name] = b
+	a.savePrefs()
+}
+
+// forget drops the choices that name machines or files; how it looks stays.
+func (a *App) forget() {
+	a.Selected = nil
+	maps.DeleteFunc(a.prefs, func(name string, _ json.RawMessage) bool {
+		return !slices.Contains([]string{"theme", "rail", "graph", "repoOnly"}, name)
+	})
+	a.savePrefs()
+}
+
+func (a *App) savePrefs() {
 	if all, err := json.MarshalIndent(a.prefs, "", "  "); err == nil {
 		if err := api.WriteFile(filepath.Join(a.state, "state.json"), all); err != nil {
 			a.Note("This choice cannot be kept for the next time: " + err.Error())

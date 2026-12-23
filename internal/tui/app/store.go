@@ -213,6 +213,7 @@ func (a *App) LogOut() {
 		a.Report(err, "")
 		return
 	}
+	a.forget()
 	a.Files, a.Active, a.Info, a.NeedLogin = nil, "", nil, true
 	a.view, a.kept = nil, map[string]View{} // a view may show a secret; the next login starts anew
 }

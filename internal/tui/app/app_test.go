@@ -17,6 +17,7 @@ import (
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui"
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/app"
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/tuitest"
+	"github.com/TheOlympusCloud/nixos-manager/internal/tui/ui"
 )
 
 func TestMain(m *testing.M) { tuitest.Main(m) }
@@ -107,6 +108,30 @@ func TestOffline(t *testing.T) {
 			t.Fatalf("it did not come back:\n%s", c.Screen())
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// Log out leaves the looks, and nothing that names a machine or a file.
+func TestLogOutForgetsTheFleet(t *testing.T) {
+	t.Parallel()
+	c := tuitest.New(t)
+	c.Do(func(a *app.App) {
+		a.SetTheme(ui.Print.Name)
+		a.Selected = []string{"pi"}
+		for _, name := range []string{"targets", "recent", "pkgTargets"} {
+			a.SetPref(name, []string{"pi"})
+		}
+		a.LogOut()
+	})
+	b, err := os.ReadFile(filepath.Join(c.State, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(b); strings.Contains(s, "pi") || !strings.Contains(s, ui.Print.Name) {
+		t.Errorf("after logging out it keeps %s", s)
+	}
+	if len(c.App.Selected) > 0 {
+		t.Errorf("still picked: %v", c.App.Selected)
 	}
 }
 

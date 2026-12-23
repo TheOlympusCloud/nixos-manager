@@ -1007,7 +1007,7 @@ give nixos-anywhere the passphrase with `--disk-encryption-keys`.
 `nixos-manager-tui` is the web page as a terminal program: the fleet graph,
 Health, machine pages, matrices, modules, options, checks, commits, pushes,
 deployments, secrets and settings, with the same questions before anything is
-overwritten or deployed. It keeps nothing of the fleet on the machine it runs
+overwritten or deployed. It keeps no copy of the fleet on the machine it runs
 on: like the page, it asks the server for everything, and what one changes the
 other shows. It has no access to the repository or to Forgejo of its own.
 
@@ -1033,9 +1033,11 @@ nix run github:TheOlympusCloud/nixos-manager#tui -- http://nixos-manager.home.la
 
 - **Login**: it asks for the web page's password once per user and machine and
   keeps the session (7 days, as in a browser), never the password, in
-  `~/.local/state/nixos-manager-tui`, which only that user can read. **Log out**
-  ends the session on the server and deletes it here. Over plain HTTP the
-  password crosses the network as it does from a browser: see
+  `~/.local/state/nixos-manager-tui`, which only that user can read. The theme,
+  what you opened last from the palette and the machines you picked for checks
+  and packages are remembered there too. **Log out** ends the session on the
+  server and deletes it here, with all of that but the looks. Over plain HTTP
+  the password crosses the network as it does from a browser: see
   [LAN and Tailscale](#lan-and-tailscale).
 - **Keys**: arrows and Tab move, Enter opens or presses, Esc goes back; `g` and
   a letter opens a view (`g f` the fleet, `g d` deployments), `/` searches,
