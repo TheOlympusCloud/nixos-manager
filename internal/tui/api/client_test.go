@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func serve(t *testing.T, h http.HandlerFunc) *httptest.Server {
@@ -122,6 +124,23 @@ func TestSession(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(file); strings.Contains(string(b), "s3ss10n") || client(t, srv.URL, state).HasSession() {
 		t.Errorf("after logging out it keeps %s", b)
+	}
+}
+
+// A server that takes the request and never answers does not hold the console.
+func TestNoAnswer(t *testing.T) {
+	srv := serve(t, func(_ http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	})
+	c := client(t, srv.URL, t.TempDir())
+	c.limit = 50 * time.Millisecond
+	want := "Cannot reach " + srv.URL + ": no answer"
+	if err := c.Login("correct horse"); err == nil || err.Error() != want {
+		t.Errorf("login: %v", err)
+	}
+	if err := c.do(http.MethodGet, "/api/x", nil, nil); err == nil || err.Error() != want {
+		t.Errorf("a read: %v", err)
 	}
 }
 

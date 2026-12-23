@@ -34,10 +34,11 @@ type Client struct {
 	// LoggedOut is called when the server no longer accepts the session.
 	LoggedOut func()
 
-	file string // where the session is kept
-	http *http.Client
-	mu   sync.Mutex
-	keys map[string]string // cookies by name
+	file  string        // where the session is kept
+	limit time.Duration // for an answer: a network that went away does not say so for a quarter of an hour
+	http  *http.Client
+	mu    sync.Mutex
+	keys  map[string]string // cookies by name
 }
 
 func (c *Client) key(name string) string {
@@ -75,7 +76,7 @@ func New(base, state string) (*Client, error) {
 	}
 	c := &Client{
 		Base: u.Scheme + "://" + u.Host, Wait: func(fn func()) { fn() }, LoggedOut: func() {},
-		file: filepath.Join(state, "session.json"), keys: map[string]string{},
+		file: filepath.Join(state, "session.json"), limit: time.Minute, keys: map[string]string{},
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
@@ -180,8 +181,7 @@ func (c *Client) request(ctx context.Context, method, path string, body any) (*h
 
 // do sends a request and decodes the reply into out, unless out is nil.
 func (c *Client) do(method, path string, body, out any) (err error) {
-	// A network that went away does not say so for a quarter of an hour.
-	limit := time.Minute
+	limit := c.limit
 	if method != http.MethodGet { // git waits for its remote
 		limit = 10 * time.Minute
 	}
@@ -232,8 +232,10 @@ func (c *Client) HasSession() bool { return c.key(sessionCookie) != "" }
 // Login trades the password for a session, which is kept for the next start.
 func (c *Client) Login(password string) (err error) {
 	c.Wait(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), c.limit)
+		defer cancel()
 		var resp *http.Response
-		if resp, err = c.request(context.Background(), http.MethodPost, "/api/login", map[string]string{"password": password}); err != nil {
+		if resp, err = c.request(ctx, http.MethodPost, "/api/login", map[string]string{"password": password}); err != nil {
 			return
 		}
 		defer resp.Body.Close()
