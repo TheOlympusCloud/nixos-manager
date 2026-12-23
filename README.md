@@ -204,6 +204,9 @@ An MCP server gives automation the same features.
   and `nixfmt`, for the hand-written files.
 - **Command palette** (Ctrl/Cmd+K): jump to any machine, package, service,
   option, file or action.
+- **In the terminal too**: `nixos-manager-tui` is this console as a terminal
+  program for every machine of the fleet: the same views and edits, through the
+  same server. See [In the terminal](#in-the-terminal).
 - Login for the UI, limited against password guessing; named, revocable API
   tokens for MCP clients and scripts, each read-only, edit without push, or
   full, with an optional expiry. Every commit names the session or token that
@@ -998,6 +1001,57 @@ does, which the starter flake passes (`specialArgs = { inherit inputs; }`).
 An encrypted disk (LUKS) is not one of the layouts, as it asks for a passphrase
 at every boot: edit `disk-config.nix` following disko's `luks-*` examples, and
 give nixos-anywhere the passphrase with `--disk-encryption-keys`.
+
+## In the terminal
+
+`nixos-manager-tui` is the web page as a terminal program: the fleet graph,
+Health, machine pages, matrices, modules, options, checks, commits, pushes,
+deployments, secrets and settings, with the same questions before anything is
+overwritten or deployed. It keeps nothing of the fleet on the machine it runs
+on: like the page, it asks the server for everything, and what one changes the
+other shows. It has no access to the repository or to Forgejo of its own.
+
+To install it on every machine, add nixos-manager to the fleet's flake inputs
+([as above](#make-the-container-one-of-the-fleets-machines), step 2) and to
+`modules/common.nix`:
+
+```nix
+{ inputs, ... }:
+{
+  imports = [ inputs.nixos-manager.nixosModules.tui ];
+  programs.nixos-manager-tui.enable = true;
+}
+```
+
+It finds the server at `fleet.deployReport.url`, where the machine reports its
+deployments. For another address, or in a fleet without that module, set
+`programs.nixos-manager-tui.url`. Without installing anything:
+
+```sh
+nix run github:TheOlympusCloud/nixos-manager#tui -- http://nixos-manager.home.lan:8080
+```
+
+- **Login**: it asks for the web page's password once per user and machine and
+  keeps the session (7 days, as in a browser), never the password, in
+  `~/.local/state/nixos-manager-tui`, which only that user can read. **Log out**
+  ends the session on the server and deletes it here. Over plain HTTP the
+  password crosses the network as it does from a browser: see
+  [LAN and Tailscale](#lan-and-tailscale).
+- **Keys**: arrows and Tab move, Enter opens or presses, Esc goes back; `g` and
+  a letter opens a view (`g f` the fleet, `g d` deployments), `/` searches,
+  Ctrl+K is the command palette, `?` lists the rest, and `q` quits. The mouse
+  works as well.
+- **Code**: files open in your editor (`$VISUAL`, then `$EDITOR`) and are saved
+  on the server when it closes. If someone saved the same file meanwhile it says
+  so, and offers to reload or to overwrite. Completion and diagnostics are your
+  editor's: the server's `nixd` serves only the web page.
+- **Links** to Forgejo and compare pages open in the browser on a desktop, and
+  are shown to copy where there is none (over SSH).
+- It is drawn for 100×30 characters or more, in the terminal's true or 256
+  colours; **Settings** has the web page's two themes. `--still` (or
+  `NIXMGR_STILL=1`) stops all motion.
+- When its version differs from the server's, the bottom line says so: update the
+  flake input that is behind.
 
 ## Deployments
 
@@ -2302,6 +2356,13 @@ parses for light mode's commits. Run the server with
 progress states) to work on the UI. The pictures in `docs/images/` are this console on
 that fixture fleet, without its broken machine, with deployment reports posted
 by hand.
+
+`go run ./cmd/nixos-manager-tui http://127.0.0.1:8080` is the terminal console on
+that server. Its code is in `internal/tui`: `api` talks to the server, `app` has
+the state and the actions (the page's `web/src/lib/*.svelte.ts`), `logic` what is
+computed from them, `ui` draws, and `views` has one package a view. Its tests use
+each view on a real server with Nix stubbed (`internal/tui/tuitest`), and one
+fails when the web page makes a server call no terminal view makes.
 
 `npm run dev` in `web/` serves the UI with hot reload and proxies `/api` to a
 backend on `127.0.0.1:8080`.
