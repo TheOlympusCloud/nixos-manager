@@ -18,6 +18,7 @@ import (
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/ops"
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/options"
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/packages"
+	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/repo"
 )
 
 // New is a console of the nixos-manager at an address; state is the folder that
@@ -47,6 +48,9 @@ func New(address, state string) (*app.App, error) {
 		"deployments":  ops.Deployments,
 		"dependencies": ops.Dependencies,
 		"inputs":       ops.Inputs,
+		"changes":      repo.Changes,
+		"history":      repo.History,
+		"code":         repo.Code,
 	}
 	a.SearchPackages = func(query string, hosts []string) { packages.Search(a, query, hosts) }
 	return a, nil
