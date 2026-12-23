@@ -9,6 +9,7 @@ import (
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/api"
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/app"
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/fleet"
+	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/machines"
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/ops"
 )
 
@@ -22,6 +23,7 @@ func New(address, state string) (*app.App, error) {
 	a := app.New(c, state)
 	a.Views = map[string]func(*app.App) app.View{
 		"fleet":        fleet.Fleet,
+		"machines":     machines.Machines,
 		"health":       ops.Health,
 		"deployments":  ops.Deployments,
 		"dependencies": ops.Dependencies,
