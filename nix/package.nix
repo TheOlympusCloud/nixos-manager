@@ -36,9 +36,7 @@ buildGoModule {
   inherit version;
   src = ../.;
 
-  # The NAR hash of `go mod vendor`. When go.mod, go.sum or the imported packages change, the build
-  # fails with "hash mismatch" and prints the right value ("got: sha256-..."): put that here.
-  vendorHash = "sha256-Mk/HzUnOJzMbBOMTynHxL1rl310DXmSPo43S8dxdW3k=";
+  vendorHash = import ./vendor-hash.nix;
 
   subPackages = [ "cmd/nixos-manager" ];
   ldflags = [

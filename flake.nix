@@ -16,10 +16,12 @@
     {
       packages = forAllSystems (pkgs: {
         default = pkgs.callPackage ./nix/package.nix { inherit version; };
+        tui = pkgs.callPackage ./nix/tui.nix { inherit version; };
       });
 
       overlays.default = final: _prev: {
         nixos-manager = final.callPackage ./nix/package.nix { inherit version; };
+        nixos-manager-tui = final.callPackage ./nix/tui.nix { inherit version; };
       };
 
       nixosModules.default =
@@ -32,11 +34,22 @@
           );
         };
 
-      # Evaluates the module in the README's LXC configuration and checks the service, without building the app.
+      # For the fleet's machines: the console in the terminal.
+      nixosModules.tui =
+        { lib, pkgs, ... }:
+        {
+          imports = [ ./nix/tui-module.nix ];
+          programs.nixos-manager-tui.package = lib.mkDefault (
+            pkgs.callPackage ./nix/tui.nix { inherit version; }
+          );
+        };
+
+      # Evaluates the modules, the server's in the README's LXC configuration, and checks what they set up, without building the app.
       checks = forAllSystems (pkgs: {
         module = import ./nix/module-check.nix {
           inherit nixpkgs pkgs;
           module = self.nixosModules.default;
+          tui = self.nixosModules.tui;
         };
       });
     };
