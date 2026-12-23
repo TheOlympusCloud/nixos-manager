@@ -5,10 +5,14 @@ package tui
 import (
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/api"
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/app"
+	"github.com/TheOlympusCloud/nixos-manager/internal/tui/logic"
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/fleet"
+	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/home"
+	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/machine"
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/machines"
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/ops"
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/options"
@@ -24,8 +28,16 @@ func New(address, state string) (*app.App, error) {
 	}
 	a := app.New(c, state)
 	a.Views = map[string]func(*app.App) app.View{
-		"fleet":        fleet.Fleet,
-		"machines":     machines.Machines,
+		"fleet": fleet.Fleet,
+		"machines": func(a *app.App) app.View {
+			switch name := a.Route.Part(0); {
+			case name == "":
+				return machines.Machines(a)
+			case strings.HasPrefix(name, logic.Home):
+				return home.Page(a)
+			}
+			return machine.Page(a)
+		},
 		"packages":     packages.Packages,
 		"services":     packages.Services,
 		"options":      options.Options,
