@@ -27,7 +27,7 @@ func nix(t *testing.T, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// The module check (the README's LXC configuration, evaluated), then a real build of the package:
+// The module check (the README's LXC configuration, evaluated), then a real build of both packages:
 // the build is what proves vendorHash and the npm lock import right.
 func TestFlake(t *testing.T) {
 	if os.Getenv("NIXMGR_NIX_TESTS") == "" {
@@ -38,6 +38,10 @@ func TestFlake(t *testing.T) {
 	bin := out + "/bin/nixos-manager"
 	if v, err := exec.Command(bin, "version").Output(); err != nil || strings.TrimSpace(string(v)) == "" {
 		t.Fatalf("%s version: %q %v", bin, v, err)
+	}
+	tui := nix(t, "build", "-L", "--no-link", "--print-out-paths", ".#tui") + "/bin/nixos-manager-tui"
+	if v, err := exec.Command(tui, "version").Output(); err != nil || strings.TrimSpace(string(v)) == "" {
+		t.Fatalf("%s version: %q %v", tui, v, err)
 	}
 	wrapper, err := os.ReadFile(bin)
 	if err != nil {

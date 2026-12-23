@@ -1,11 +1,13 @@
 # `nix flake check` runs this: it evaluates services.nixos-manager in the Proxmox LXC configuration the
 # README gives and asserts the generated service and the host's store defaults, then the same with
 # checks that build and the binary cache on, whose key script it runs, with the cache but no builds, and
-# with the host's own Nix settings. The app itself is not built.
+# with the host's own Nix settings; and programs.nixos-manager-tui on a machine of a fleet. The app
+# itself is not built.
 {
   nixpkgs,
   pkgs,
   module,
+  tui,
 }:
 
 let
@@ -67,6 +69,27 @@ let
     options.services.comin.enable = lib.mkEnableOption "a stand-in for comin's module";
     config.services.comin.enable = true;
   };
+  # A machine with the console in the terminal, and with fleet.deployReport.url as a fleet sets it or not.
+  terminal =
+    extra:
+    lib.nixosSystem {
+      modules = [
+        tui
+        {
+          nixpkgs.hostPlatform = pkgs.stdenv.hostPlatform.system;
+          programs.nixos-manager-tui.enable = true;
+          system.stateVersion = "26.05";
+        }
+        extra
+      ];
+    };
+  inFleet = terminal {
+    options.fleet.deployReport.url = lib.mkOption { };
+    config.fleet.deployReport.url = "http://manager.example.invalid:8080";
+  };
+  alone = terminal { };
+  console =
+    m: lib.filter (p: lib.getName p == "nixos-manager-tui") m.config.environment.systemPackages;
   warns = m: lib.any (lib.hasInfix "checks build nothing") m.config.warnings;
   inherit (system) config;
   service = config.systemd.services.nixos-manager;
@@ -136,6 +159,12 @@ let
       !(own.config.systemd.services ? nixos-manager-update)
       && !(own.config.systemd.paths ? nixos-manager-update)
       && !(own.config.systemd.services.nixos-manager.environment ? NIXMGR_SELF_UPDATE);
+    "the terminal console knows the server the machine reports to" =
+      lib.length (console inFleet) == 1
+      && lib.hasInfix "--set-default NIXMGR_URL" (lib.head (console inFleet)).buildCommand
+      && lib.hasInfix "http://manager.example.invalid:8080" (lib.head (console inFleet)).buildCommand;
+    "the terminal console without an address" =
+      console alone == [ alone.config.programs.nixos-manager-tui.package ];
     "a host overrides the limits, the threshold and the low-space collection" =
       own.config.systemd.services.nixos-manager.serviceConfig.MemoryMax == "4G"
       && own.config.systemd.services.nixos-manager.serviceConfig.CPUWeight == 20
@@ -153,7 +182,7 @@ assert
   builtins.stringLength (builtins.unsafeDiscardStringContext cached.config.system.build.toplevel.drvPath)
   > 0;
 if failed != [ ] then
-  throw "services.nixos-manager module check failed: ${lib.concatStringsSep ", " failed}"
+  throw "module check failed: ${lib.concatStringsSep ", " failed}"
 else
   # The key script as systemd runs it: the first start makes the key, a restart keeps it, and a lost
   # public key is derived again from the secret one. The update's script only has to build, which runs

@@ -98,7 +98,7 @@ describe('previewFiles', () => {
     expect(vm[0].content).toBe(raw('proxmoxVMTemplate').replace('%[1]q', '"nas"').replace('%[3]s', '\n    ./disk-config.nix').replace('%[4]s', ''))
     expect(vm[2].content).toBe(disk('grubUEFI', '', 'ext4Root'))
     for (const d of disks) expect(go).toContain(`"${d.disk}": `)
-    expect(raw('diskoInputSnippet')).toBe(diskoInputSnippet)
+    expect(raw('DiskoInputSnippet')).toBe(diskoInputSnippet)
   })
   it('matches the server presets', () => {
     for (const r of roles) {
