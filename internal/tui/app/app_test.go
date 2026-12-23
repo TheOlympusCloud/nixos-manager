@@ -135,13 +135,6 @@ func TestLogOutForgetsTheFleet(t *testing.T) {
 	}
 }
 
-// refresh has the console read everything again, as a poll does, while an action waits.
-func refresh(c *tuitest.Console) {
-	done := make(chan struct{})
-	c.With(func(a *app.App) { a.Go(func() { a.Refresh(); close(done) }) })
-	<-done
-}
-
 // The console goes on reading the server while the editor is open: what someone
 // else does to the file then is not what the edit was made from.
 func TestARefreshWhileTheEditorIsOpen(t *testing.T) {
@@ -158,7 +151,7 @@ func TestARefreshWhileTheEditorIsOpen(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			}
-			refresh(c)
+			c.Meanwhile((*app.App).Refresh)
 			return edit(text)
 		}
 		c.Do(func(a *app.App) { a.EditFile(file) })
@@ -213,6 +206,32 @@ func TestARefreshWhileTheEditorIsOpen(t *testing.T) {
 			t.Fatalf("the deleted file is still open: %+v", f)
 		}
 	})
+}
+
+// The answer to a read that began before a save says what was there before it.
+func TestAReadThatEndsAfterASave(t *testing.T) {
+	t.Parallel()
+	const file, mine = "modules/common.nix", "{ } # mine\n"
+	c := tuitest.New(t)
+	c.Do(func(a *app.App) { a.OpenFile(file) })
+	f := c.App.OpenedFile(file)
+	c.Late("GET /api/file", func() {
+		c.Meanwhile(func(a *app.App) {
+			f.Text, f.Dirty = mine, true
+			a.SaveFile(f, false)
+		})
+	})
+	c.Do((*app.App).SyncFiles)
+	if f.Text != mine || f.Dirty || f.Conflict {
+		t.Fatalf("the file is %+v", f)
+	}
+	c.Do(func(a *app.App) {
+		f.Text, f.Dirty = mine+"# more\n", true
+		a.SaveFile(f, false)
+	})
+	if got := c.File(file); f.Conflict || got != mine+"# more\n" {
+		t.Errorf("the next save left %q, %+v", got, f)
+	}
 }
 
 // An editor that ends with an error leaves what it saved before that.

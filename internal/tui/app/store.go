@@ -378,9 +378,11 @@ func (a *App) SyncFiles() {
 	var fns []func()
 	for _, f := range a.Files {
 		fns = append(fns, func() {
+			was := f.Hash
 			in, err := a.API.File(f.Path)
 			ours := f.Dirty || f.editing
 			switch {
+			case f.Hash != was: // saved meanwhile: the answer may be from before that
 			case err == nil && (in.Hash == f.Hash || f.saving):
 			case api.Is(err, http.StatusNotFound) && !ours:
 				a.dropFile(f)

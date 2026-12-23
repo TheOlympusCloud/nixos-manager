@@ -53,6 +53,7 @@ type Console struct {
 	mu    sync.Mutex
 	calls []string // the requests the server got
 	fails map[string]string
+	late  map[string]func()
 }
 
 func root() string {
@@ -201,17 +202,26 @@ func Serve(t *testing.T) *Console {
 		Notify:     notifier,
 		SelfUpdate: &core.SelfUpdate{Version: "abc1234", API: github.URL + "/", Request: filepath.Join(data, "update-request"), Jobs: svc.Jobs},
 	}
-	c := &Console{T: t, Svc: svc, State: t.TempDir(), fails: map[string]string{}}
+	c := &Console{T: t, Svc: svc, State: t.TempDir(), fails: map[string]string{}, late: map[string]func(){}}
 	h := s.Handler()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c.mu.Lock()
 		route := r.Method + " " + r.URL.Path
 		c.calls = append(c.calls, route)
-		why := c.fails[route]
+		why, meanwhile := c.fails[route], c.late[route]
+		delete(c.late, route)
 		c.mu.Unlock()
 		if why != "" {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(map[string]string{"error": why})
+			return
+		}
+		if meanwhile != nil {
+			answer := httptest.NewRecorder()
+			h.ServeHTTP(answer, r)
+			meanwhile()
+			w.WriteHeader(answer.Code)
+			w.Write(answer.Body.Bytes())
 			return
 		}
 		h.ServeHTTP(w, r)
@@ -239,6 +249,20 @@ func (c *Console) Fail(route, why string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.fails[route] = why
+}
+
+// Late has the server's next answer to "METHOD /path" arrive only after meanwhile.
+func (c *Console) Late(route string, meanwhile func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.late[route] = meanwhile
+}
+
+// Meanwhile runs fn while another action waits, which Do would wait for too.
+func (c *Console) Meanwhile(fn func(a *app.App)) {
+	done := make(chan struct{})
+	c.With(func(a *app.App) { a.Go(func() { fn(a); close(done) }) })
+	<-done
 }
 
 // Go opens a route and waits until the view has what it asks for.
