@@ -103,7 +103,7 @@ func (v *list) problem() string {
 	name := v.name.Text()
 	switch {
 	case name == "":
-	case !logic.ModuleNameOk(name):
+	case !core.ValidModuleName(name):
 		return "Letters, digits, _ and -, starting with a letter or _"
 	case slices.ContainsFunc(v.App.Modules, func(m core.FleetModule) bool { return m.Name == name }):
 		return "There is already a module " + name

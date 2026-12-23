@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -117,6 +118,9 @@ var rolePresets = map[string]map[string]any{
 		},
 	},
 }
+
+// PresetPackages are the packages a role's preset installs.
+func PresetPackages(role string) []string { return rolePresets[role]["packages"].([]string) }
 
 func gcSettings() map[string]any {
 	return map[string]any{
@@ -306,22 +310,23 @@ const btrfsRoot = `
 
 var diskLayouts = map[string]string{"ext4": ext4Root, "btrfs": btrfsRoot}
 
-// diskDevice is a disk's path: plain characters only, as it goes into Nix and is shown in a shell command.
 var diskDevice = regexp.MustCompile(`^/dev/[A-Za-z0-9][A-Za-z0-9._:+/-]*$`)
 
-func validDevice(d string) bool {
+// ValidDevice accepts a disk's path: plain characters only, as it goes into Nix and is shown in a shell command.
+func ValidDevice(d string) bool {
 	return diskDevice.MatchString(d) && !strings.Contains(d, "..") && len(d) <= 200
 }
 
-const diskoInputSnippet = `disko = {
+// DiskoInputSnippet is what flake.nix needs in its inputs for a disk layout.
+const DiskoInputSnippet = `disko = {
   url = "github:nix-community/disko";
   inputs.nixpkgs.follows = "nixpkgs";
 };`
 
-// hasDiskoInput tells whether flake.nix declares an input named disko (disko = …, disko.url = …), outside comments.
+// HasDiskoInput tells whether flake.nix declares an input named disko (disko = …, disko.url = …), outside comments.
 // shortcut: any "disko =" counts, a let binding in outputs too; that flake then fails to evaluate the machine,
 // which says what is missing. Parse the inputs attribute set if this misleads someone.
-func hasDiskoInput(flake string) bool {
+func HasDiskoInput(flake string) bool {
 	return diskoInput.MatchString(nixComment.ReplaceAllString(flake, ""))
 }
 
@@ -333,90 +338,34 @@ var (
 // machineName becomes networking.hostName, so it follows NixOS's host name rule (lowercase here).
 var machineName = regexp.MustCompile(`^[a-z0-9]([a-z0-9_-]{0,61}[a-z0-9])?$`)
 
-// CreateMachine adds hosts/<name>/ with a configuration for its platform, its hardware file (none for a
-// Proxmox LXC) and a managed.json preset.
-func (s *Service) CreateMachine(spec MachineSpec) (MachineCreated, error) {
-	if !machineName.MatchString(spec.Name) {
-		return MachineCreated{}, errorf(ErrInvalid, "a machine name is lowercase letters, digits, - and _, starting and ending with a letter or digit (at most 63)")
-	}
-	if !systems[spec.System] {
-		return MachineCreated{}, errorf(ErrInvalid, "unsupported system %q (x86_64-linux or aarch64-linux)", spec.System)
-	}
-	preset, ok := rolePresets[spec.Role]
-	if !ok {
-		return MachineCreated{}, errorf(ErrInvalid, "unknown role %q (minimal, server or desktop)", spec.Role)
-	}
-	if spec.Platform == "" {
-		spec.Platform = "hardware"
-	}
-	template, ok := platformTemplates[spec.Platform]
-	if !ok {
-		return MachineCreated{}, errorf(ErrInvalid, "unknown platform %q (hardware, proxmox-lxc or proxmox-vm)", spec.Platform)
-	}
-	if len(spec.Hardware) > 64<<10 {
-		return MachineCreated{}, errorf(ErrInvalid, "the hardware configuration is too large")
-	}
-	lxc := spec.Platform == "proxmox-lxc"
-	if lxc && strings.TrimSpace(spec.Hardware) != "" {
-		return MachineCreated{}, errorf(ErrInvalid, "a Proxmox LXC has no hardware configuration: leave it out")
-	}
-	root, disko := diskLayouts[spec.Disk]
-	switch {
-	case spec.Disk == "" && spec.Device != "" && spec.Boot != "bios":
-		return MachineCreated{}, errorf(ErrInvalid, "a disk is only used with a disk layout, or for GRUB with boot bios")
-	case spec.Disk == "":
-	case !disko:
-		return MachineCreated{}, errorf(ErrInvalid, "unknown disk layout %q (ext4 or btrfs)", spec.Disk)
-	case lxc:
-		return MachineCreated{}, errorf(ErrInvalid, "a Proxmox LXC has no disk to lay out")
-	case !validDevice(spec.Device):
-		return MachineCreated{}, errorf(ErrInvalid, "the disk to install on is a path in /dev, such as /dev/sda or /dev/disk/by-id/…")
-	case strings.TrimSpace(spec.Hardware) != "":
-		return MachineCreated{}, errorf(ErrInvalid, "with a disk layout, nixos-anywhere writes the hardware configuration: leave it out")
-	}
-	if spec.Boot == "" && !lxc && !disko {
-		spec.Boot = "uefi"
-	}
-	boot := ""
-	switch {
-	case spec.Boot == "":
-	case lxc || disko:
-		return MachineCreated{}, errorf(ErrInvalid, "only a machine installed by hand takes a boot loader: a Proxmox LXC has none, and a disk layout sets its own")
-	case spec.Boot == "uefi" && spec.Device == "":
-		boot = bootUEFI
-	case spec.Boot == "uefi":
-		return MachineCreated{}, errorf(ErrInvalid, "systemd-boot takes no disk: leave it out")
-	case spec.Boot != "bios":
-		return MachineCreated{}, errorf(ErrInvalid, "unknown boot loader %q (uefi or bios)", spec.Boot)
-	case spec.System != "x86_64-linux":
-		return MachineCreated{}, errorf(ErrInvalid, "GRUB boots BIOS on x86_64 only: boot an aarch64 machine with uefi")
-	case !validDevice(spec.Device):
-		return MachineCreated{}, errorf(ErrInvalid, "GRUB needs the disk it is installed on, a path in /dev such as /dev/sda")
-	default:
-		boot = fmt.Sprintf(bootBIOS, spec.Device)
-	}
+// MachineFile is a file of a new machine.
+type MachineFile struct{ Path, Content string }
+
+// MachineFiles are the files CreateMachine writes for a spec it accepts, for a preview too.
+func MachineFiles(spec MachineSpec) ([]MachineFile, error) {
 	dir := "hosts/" + spec.Name
-	hardware := spec.Hardware
+	platform := cmp.Or(spec.Platform, "hardware")
+	lxc, disko := platform == "proxmox-lxc", spec.Disk != ""
+	boot, diskImport, hardware := "", "", spec.Hardware
+	switch {
+	case lxc:
+	case disko:
+		diskImport = "\n    ./disk-config.nix"
+		hardware = fmt.Sprintf(diskoHardwarePlaceholder, spec.System)
+	case spec.Boot == "bios":
+		boot = fmt.Sprintf(bootBIOS, spec.Device)
+	default:
+		boot = bootUEFI
+	}
 	if strings.TrimSpace(hardware) == "" {
 		hardware = fmt.Sprintf(hardwarePlaceholder, spec.System)
 	}
-	diskImport := ""
-	if disko {
-		hardware = fmt.Sprintf(diskoHardwarePlaceholder, spec.System)
-		diskImport = "\n    ./disk-config.nix"
-	}
+	preset := maps.Clone(rolePresets[spec.Role])
 	if spec.Packages != nil {
-		if err := checkPackages(spec.Packages); err != nil {
-			return MachineCreated{}, err
-		}
-		pkgs := orEmpty(slices.Compact(slices.Sorted(slices.Values(spec.Packages))))
-		preset = map[string]any{"packages": pkgs, "settings": preset["settings"]}
+		preset["packages"] = orEmpty(slices.Compact(slices.Sorted(slices.Values(spec.Packages))))
 	}
 	if u := spec.User; u != nil {
-		if err := u.check(); err != nil {
-			return MachineCreated{}, err
-		}
-		preset = map[string]any{"packages": preset["packages"], "settings": u.settings(preset["settings"].(map[string]any))}
+		preset["settings"] = u.settings(preset["settings"].(map[string]any))
 		if u.Home {
 			preset["home"] = map[string]HomeManaged{u.Name: {Packages: []string{}, RemovedPackages: []string{}}}
 		}
@@ -426,43 +375,104 @@ func (s *Service) CreateMachine(spec MachineSpec) (MachineCreated, error) {
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false) // a key's comment may hold < or &
 	if err := enc.Encode(preset); err != nil {
-		return MachineCreated{}, err
+		return nil, err
 	}
-	files := []struct{ path, content string }{
-		{dir + "/default.nix", fmt.Sprintf(template, spec.Name, spec.System, diskImport, boot)},
-		{dir + "/hardware-configuration.nix", hardware},
-		{dir + "/managed.json", managed.String()},
-	}
-	if lxc {
-		files = slices.Delete(files, 1, 2)
+	files := []MachineFile{{dir + "/default.nix", fmt.Sprintf(platformTemplates[platform], spec.Name, spec.System, diskImport, boot)}}
+	if !lxc {
+		files = append(files, MachineFile{dir + "/hardware-configuration.nix", hardware})
 	}
 	if disko {
 		grub, bios := grubBIOSAndUEFI, biosBootPartition
 		if spec.System != "x86_64-linux" {
 			grub, bios = grubUEFI, "" // GRUB's BIOS target is x86 only
 		}
-		files = slices.Insert(files, 2, struct{ path, content string }{dir + "/disk-config.nix", fmt.Sprintf(diskConfigTemplate, spec.Device, grub, bios, root)})
+		files = append(files, MachineFile{dir + "/disk-config.nix", fmt.Sprintf(diskConfigTemplate, spec.Device, grub, bios, diskLayouts[spec.Disk])})
+	}
+	return append(files, MachineFile{dir + "/managed.json", managed.String()}), nil
+}
+
+// CreateMachine adds hosts/<name>/ with a configuration for its platform, its hardware file (none for a
+// Proxmox LXC) and a managed.json preset.
+func (s *Service) CreateMachine(spec MachineSpec) (MachineCreated, error) {
+	if !machineName.MatchString(spec.Name) {
+		return MachineCreated{}, errorf(ErrInvalid, "a machine name is lowercase letters, digits, - and _, starting and ending with a letter or digit (at most 63)")
+	}
+	if !systems[spec.System] {
+		return MachineCreated{}, errorf(ErrInvalid, "unsupported system %q (x86_64-linux or aarch64-linux)", spec.System)
+	}
+	if _, ok := rolePresets[spec.Role]; !ok {
+		return MachineCreated{}, errorf(ErrInvalid, "unknown role %q (minimal, server or desktop)", spec.Role)
+	}
+	if _, ok := platformTemplates[cmp.Or(spec.Platform, "hardware")]; !ok {
+		return MachineCreated{}, errorf(ErrInvalid, "unknown platform %q (hardware, proxmox-lxc or proxmox-vm)", spec.Platform)
+	}
+	if len(spec.Hardware) > 64<<10 {
+		return MachineCreated{}, errorf(ErrInvalid, "the hardware configuration is too large")
+	}
+	lxc := spec.Platform == "proxmox-lxc"
+	if lxc && strings.TrimSpace(spec.Hardware) != "" {
+		return MachineCreated{}, errorf(ErrInvalid, "a Proxmox LXC has no hardware configuration: leave it out")
+	}
+	_, disko := diskLayouts[spec.Disk]
+	switch {
+	case spec.Disk == "" && spec.Device != "" && spec.Boot != "bios":
+		return MachineCreated{}, errorf(ErrInvalid, "a disk is only used with a disk layout, or for GRUB with boot bios")
+	case spec.Disk == "":
+	case !disko:
+		return MachineCreated{}, errorf(ErrInvalid, "unknown disk layout %q (ext4 or btrfs)", spec.Disk)
+	case lxc:
+		return MachineCreated{}, errorf(ErrInvalid, "a Proxmox LXC has no disk to lay out")
+	case !ValidDevice(spec.Device):
+		return MachineCreated{}, errorf(ErrInvalid, "the disk to install on is a path in /dev, such as /dev/sda or /dev/disk/by-id/…")
+	case strings.TrimSpace(spec.Hardware) != "":
+		return MachineCreated{}, errorf(ErrInvalid, "with a disk layout, nixos-anywhere writes the hardware configuration: leave it out")
+	}
+	switch {
+	case spec.Boot == "":
+	case lxc || disko:
+		return MachineCreated{}, errorf(ErrInvalid, "only a machine installed by hand takes a boot loader: a Proxmox LXC has none, and a disk layout sets its own")
+	case spec.Boot == "uefi" && spec.Device == "":
+	case spec.Boot == "uefi":
+		return MachineCreated{}, errorf(ErrInvalid, "systemd-boot takes no disk: leave it out")
+	case spec.Boot != "bios":
+		return MachineCreated{}, errorf(ErrInvalid, "unknown boot loader %q (uefi or bios)", spec.Boot)
+	case spec.System != "x86_64-linux":
+		return MachineCreated{}, errorf(ErrInvalid, "GRUB boots BIOS on x86_64 only: boot an aarch64 machine with uefi")
+	case !ValidDevice(spec.Device):
+		return MachineCreated{}, errorf(ErrInvalid, "GRUB needs the disk it is installed on, a path in /dev such as /dev/sda")
+	}
+	if err := checkPackages(spec.Packages); err != nil {
+		return MachineCreated{}, err
+	}
+	if spec.User != nil {
+		if err := spec.User.check(); err != nil {
+			return MachineCreated{}, err
+		}
+	}
+	files, err := MachineFiles(spec)
+	if err != nil {
+		return MachineCreated{}, err
 	}
 	// Check every file first: stopping halfway would leave a machine the flake picks up.
 	for _, f := range files {
-		if _, _, err := s.Read(f.path); err == nil {
-			return MachineCreated{}, errorf(ErrExists, "%s already exists", f.path)
+		if _, _, err := s.Read(f.Path); err == nil {
+			return MachineCreated{}, errorf(ErrExists, "%s already exists", f.Path)
 		}
 	}
 	res := MachineCreated{Name: spec.Name, Files: []string{}}
 	for _, f := range files {
-		if _, err := s.Write(f.path, f.content, ""); err != nil {
+		if _, err := s.Write(f.Path, f.Content, ""); err != nil {
 			return res, err
 		}
-		res.Files = append(res.Files, f.path)
+		res.Files = append(res.Files, f.Path)
 	}
 	flake, _, _ := s.Read("flake.nix")
 	res.Registered = strings.Contains(flake, "readDir ./hosts")
 	if !res.Registered {
 		res.Snippet = fmt.Sprintf("%s = mkHost %q;", spec.Name, spec.Name)
 	}
-	if disko && !hasDiskoInput(flake) {
-		res.InputSnippet = diskoInputSnippet
+	if disko && !HasDiskoInput(flake) {
+		res.InputSnippet = DiskoInputSnippet
 	}
 	return res, nil
 }

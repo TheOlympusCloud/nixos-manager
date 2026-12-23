@@ -31,17 +31,12 @@ func HomeEditingLine(name string) string {
 	return "(import ./" + HomeModule + " " + path + ")"
 }
 
-var homeName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@+-]{0,99}$`)
-
-// HomeNameOk says whether a homeConfigurations name can be edited here, as the server accepts it: a folder name in homes/.
-func HomeNameOk(name string) bool { return homeName.MatchString(name) }
-
 // HomeDir is where a standalone home's own files go: homes/pablo@laptop.
 func HomeDir(name string) string { return "homes/" + name }
 
 // HomeEditable says whether edits here reach the home: they go to homes/<name>/managed.json, so it must load that file.
 func HomeEditable(home core.Home) bool {
-	return HomeNameOk(home.Name) && home.ManagedFile != nil && *home.ManagedFile == HomeDir(home.Name)+"/managed.json"
+	return core.ValidHomeName(home.Name) && home.ManagedFile != nil && *home.ManagedFile == HomeDir(home.Name)+"/managed.json"
 }
 
 // managedFileOf is the machine's managed.json, "" for a Code only machine.

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/TheOlympusCloud/nixos-manager/internal/core"
 )
 
 // Seg is one segment of an option name; Kind is "attr", "name" or "list".
@@ -93,13 +95,11 @@ func MatchOption(generic string, path []string) ([]string, bool) {
 	return names, true
 }
 
-var plainAttr = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_'-]*$`)
-
 // PathName writes a path back as an option name, quoting segments that need it.
 func PathName(path []string) string {
 	out := make([]string, len(path))
 	for i, p := range path {
-		if out[i] = p; !plainAttr.MatchString(p) {
+		if out[i] = p; !core.PlainAttr(p) {
 			out[i] = JSON(p)
 		}
 	}

@@ -71,18 +71,18 @@ func (v *page) head(d *ui.Doc, h *core.Home, here, editable bool) {
 		d.Text(ui.Muted("Packages and options can be changed here; they are kept in " + *h.ManagedFile + "."))
 	default:
 		items := []any{ui.OK.Mark(), kind, ui.Paint(ui.Purple, "λ Code only")}
-		if logic.HomeNameOk(h.Name) {
+		if core.ValidHomeName(h.Name) {
 			items = append(items, ui.Link("Turn on editing", func() { TurnOnEditing(v.App, v.name, true) }))
 		}
 		d.Flow(items...)
-		if logic.HomeNameOk(h.Name) {
+		if core.ValidHomeName(h.Name) {
 			d.Text(ui.Muted(h.Name + " does not load " + dir + "/managed.json, so it is changed in its Nix files."))
 		} else {
 			d.Text(ui.Muted("Only a name of letters, digits and _ . @ + - can be edited here."))
 		}
 	}
 	d.Text(ui.Muted("A standalone home-manager configuration ("), ui.Code("homeConfigurations"), ui.Muted("), for a machine that is not NixOS or not managed here."))
-	if h.ManagedFile != nil && !here && logic.HomeNameOk(h.Name) {
+	if h.ManagedFile != nil && !here && core.ValidHomeName(h.Name) {
 		d.Note(ui.Warn, "It loads "+*h.ManagedFile+", but edits here go to "+dir+"/managed.json: load that one instead, with the line Turn on editing gives.")
 	}
 	if editable {

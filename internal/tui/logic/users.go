@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/TheOlympusCloud/nixos-manager/internal/core"
 )
 
 // Users and SSH keys: checks before they reach managed.json.
@@ -126,17 +128,15 @@ func KeySummary(line string) KeyBrief {
 
 var reservedNames = []string{"root", "nobody", "daemon", "bin", "sys", "sshd", "messagebus", "systemd-network", "nixbld"}
 
-var newUserName = regexp.MustCompile(`^[a-z_][a-z0-9_-]*$`)
-
 // UserNameProblem says what is wrong with a new user name, or "" when it is fine.
 func UserNameProblem(name string, existing []string) string {
 	switch {
 	case name == "":
 		return ""
-	case !newUserName.MatchString(name):
-		return "Lowercase letters, digits, - and _, starting with a letter."
 	case len(name) > 32:
 		return "At most 32 characters."
+	case !core.ValidUserName(name):
+		return "Lowercase letters, digits, - and _, starting with a letter."
 	case slices.Contains(reservedNames, name):
 		return name + " is a system account."
 	case slices.Contains(existing, name):

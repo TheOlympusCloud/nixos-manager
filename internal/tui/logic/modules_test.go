@@ -13,10 +13,10 @@ func mod(enable bool, files ...string) *core.HostModule {
 
 func TestModuleNames(t *testing.T) {
 	for _, ok := range []string{"media", "desk_top-2", "_x"} {
-		eq(t, ModuleNameOk(ok), true)
+		eq(t, OptionNameOk(ok), true)
 	}
 	for _, bad := range []string{"", "1st", "-x", "a.b", "a b", "../x", strings.Repeat("x", 64)} {
-		eq(t, ModuleNameOk(bad), false)
+		eq(t, OptionNameOk(bad), false)
 	}
 	eq(t, OptionNameOk("port"), true)
 	eq(t, OptionNameOk("enable"), false)

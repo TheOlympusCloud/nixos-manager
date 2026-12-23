@@ -10,8 +10,6 @@ import (
 
 // Installing a machine that has a disk layout: nixos-anywhere, run by a person from a clone of the repository.
 
-var hostAddress = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
-
 // AddressProblem says what is wrong with the machine's address ("" when fine). It goes into a shell command, so only a
 // host name or IPv4 address passes: nixos-anywhere also gives it to nix copy as ssh://root@<address>, where an IPv6
 // address needs brackets that ssh itself does not take.
@@ -21,7 +19,7 @@ func AddressProblem(address string) string {
 		return ""
 	case strings.Contains(address, ":"):
 		return "An IPv6 address does not work in the command: use the machine’s host name."
-	case !hostAddress.MatchString(address):
+	case !core.ValidDNSName(address):
 		return "A host name or IPv4 address, such as 192.168.1.50 or nas.lan (SSH on port 22)."
 	}
 	return ""

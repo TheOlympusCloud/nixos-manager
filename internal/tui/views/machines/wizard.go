@@ -2,7 +2,6 @@ package machines
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -115,10 +114,8 @@ func (w *wizard) chosen() []string {
 	return w.preset().Packages
 }
 
-var attribute = regexp.MustCompile(`^[A-Za-z0-9_+-][A-Za-z0-9_+'-]*(\.[A-Za-z0-9_+-][A-Za-z0-9_+'-]*)*$`)
-
 func packageProblem(attr string) string {
-	if attr == "" || attribute.MatchString(attr) {
+	if attr == "" || core.ValidPackageAttr(attr) {
 		return ""
 	}
 	return "A nixpkgs attribute, such as htop."

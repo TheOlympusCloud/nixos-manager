@@ -3,7 +3,6 @@ package packages
 import (
 	"fmt"
 	"net/url"
-	"regexp"
 	"slices"
 	"time"
 
@@ -90,11 +89,6 @@ func (c *customise) inputs() []core.Input {
 	return c.Model.Inputs
 }
 
-var (
-	attribute = regexp.MustCompile(`^[A-Za-z0-9_+-][A-Za-z0-9_+'-]*(\.[A-Za-z0-9_+-][A-Za-z0-9_+'-]*)*$`)
-	inputName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_'-]*$`)
-)
-
 // form is what the fields say: the change, nil for none, and what is wrong with each.
 type form struct {
 	override                *core.PackageOverride
@@ -105,10 +99,10 @@ func (f form) wrong() bool { return f.attr+f.from+f.args+f.attrs != "" }
 
 func (c *customise) read() form {
 	f := form{}
-	if !attribute.MatchString(c.attr.Text()) {
+	if !core.ValidPackageAttr(c.attr.Text()) {
 		f.attr = "An attribute such as htop or python3Packages.requests."
 	}
-	if from := c.from.Trim(); from != "" && !inputName.MatchString(from) {
+	if from := c.from.Trim(); from != "" && !core.ValidInputName(from) {
 		f.from = "A flake input name, such as nixpkgs-unstable."
 	}
 	o := core.PackageOverride{From: c.from.Text(), Version: c.version.Text()}

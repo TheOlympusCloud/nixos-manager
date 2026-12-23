@@ -17,12 +17,8 @@ const (
 
 var ModuleTypes = []string{"bool", "int", "port", "str", "listOf str", "anything"}
 
-var moduleNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,62}$`)
-
-func ModuleNameOk(name string) bool { return moduleNamePattern.MatchString(name) }
-
 // OptionNameOk refuses enable, the module's own switch.
-func OptionNameOk(name string) bool { return ModuleNameOk(name) && name != "enable" }
+func OptionNameOk(name string) bool { return core.ValidModuleName(name) && name != "enable" }
 
 func ModuleFile(name string) string    { return ModuleFolder + "/" + name + "/managed.json" }
 func ModuleNixFile(name string) string { return ModuleFolder + "/" + name + "/custom.nix" }

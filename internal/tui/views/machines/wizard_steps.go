@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/TheOlympusCloud/nixos-manager/internal/core"
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/logic"
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/ui"
 )
@@ -210,11 +211,11 @@ func (w *wizard) review(d *ui.Doc) {
 	} else if w.role == "server" && len(spec.User.Keys) == 0 {
 		warn(d, "The server preset allows SSH keys only, and "+spec.User.Name+" has no key: add one in Users before deploying, or "+spec.User.Name+" cannot log in over SSH.")
 	}
-	if w.layout() && w.flake.Ready && !logic.HasDiskoInput(w.flake.Val) {
+	if w.layout() && w.flake.Ready && !core.HasDiskoInput(w.flake.Val) {
 		warn(d, "flake.nix has no disko input, which disk-config.nix needs: add it to its inputs, then Lock.")
 		d.Indent(2, func(d *ui.Doc) {
-			d.Pre(logic.DiskoInputSnippet, ui.FgStrong)
-			d.Flow(copyButton(w.App, logic.DiskoInputSnippet, "the disko input"))
+			d.Pre(core.DiskoInputSnippet, ui.FgStrong)
+			d.Flow(copyButton(w.App, core.DiskoInputSnippet, "the disko input"))
 		})
 	}
 	d.Gap()

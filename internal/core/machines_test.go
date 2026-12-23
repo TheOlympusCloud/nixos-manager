@@ -313,12 +313,12 @@ func TestCreateMachineWithADiskLayoutNeedsTheDiskoInput(t *testing.T) {
 		"{ inputs.disko.url = \"github:nix-community/disko\"; }",
 		"{\n  inputs = {\n    disko.url = \"git+https://example.org/disko\";\n  };\n}",
 	} {
-		if !hasDiskoInput(flake) {
+		if !HasDiskoInput(flake) {
 			t.Errorf("disko is an input of %s", flake)
 		}
 	}
 	for _, flake := range []string{"{ outputs = { disko-tools, ... }: { }; }", "# disko = later\n{ }", "{ inputs.mydisko.url = \"x\"; }"} {
-		if hasDiskoInput(flake) {
+		if HasDiskoInput(flake) {
 			t.Errorf("disko is no input of %s", flake)
 		}
 	}

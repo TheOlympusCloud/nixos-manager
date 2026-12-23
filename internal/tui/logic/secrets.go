@@ -48,14 +48,12 @@ func ModuleSecretsNote(f core.SecretFile) string {
 	return strings.Join(parts, "; ")
 }
 
-var secretName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
-
 // SecretNameProblem says why the server would refuse this name, or "" (it becomes /run/secrets/<name>).
 func SecretNameProblem(name string) string {
 	switch {
 	case name == "":
 		return ""
-	case !secretName.MatchString(name):
+	case !core.ValidSecretName(name):
 		return `Letters, digits, ".", "_" and "-", starting with a letter or digit (at most 100).`
 	case name == "sops":
 		return `"sops" is the file’s own metadata.`

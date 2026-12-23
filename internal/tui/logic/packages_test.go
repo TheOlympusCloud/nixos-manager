@@ -296,7 +296,7 @@ func TestHomeEditable(t *testing.T) {
 	home.ManagedFile = ptr("home/pablo/managed.json")
 	eq(t, HomeEditable(home), false)
 	// A name the server refuses, even with the file it would be.
-	eq(t, HomeNameOk("pablo laptop"), false)
+	eq(t, core.ValidHomeName("pablo laptop"), false)
 	eq(t, HomeEditable(core.Home{Name: "pablo laptop", ManagedFile: ptr("homes/pablo laptop/managed.json")}), false)
 }
 
