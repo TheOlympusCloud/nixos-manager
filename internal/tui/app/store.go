@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"path"
 	"slices"
@@ -55,6 +56,7 @@ type File struct {
 	Dirty            bool
 	Conflict         bool // the file changed on the server meanwhile
 	saving           bool
+	editing          bool // the editor has it: Text and Hash stay what the edit is made from
 }
 
 // Draft is the commit message being written in Changes: a merge or a revert
@@ -281,20 +283,31 @@ func (a *App) dropFile(f *File) {
 // EditFile opens a file in the user's editor and saves it once that closes.
 func (a *App) EditFile(p string) {
 	f := a.OpenFile(p)
-	if f == nil || f.saving {
+	if f == nil || f.saving || f.editing {
 		return
 	}
-	text, err := a.Edit(f.Path, f.Text)
-	if err != nil {
+	before, base := f.Text, f.Hash
+	f.editing = true
+	text, err := a.Edit(f.Path, before)
+	f.editing = false
+	edited := text != before
+	if edited {
+		f.Text, f.Hash, f.Dirty = text, base, true
+	}
+	switch {
+	case err != nil && edited:
+		a.Report(fmt.Errorf("%w. What you changed is kept, but not saved.", err), "Editing "+f.Path+" failed")
+	case err != nil:
 		a.Report(err, "Editing "+f.Path+" failed")
-		return
-	}
-	if text == f.Text && !f.Dirty {
+	case f.Dirty:
+		a.SaveFile(f, false)
+	default:
 		a.Note(f.Path + " is unchanged")
-		return
 	}
-	f.Text, f.Dirty = text, true
-	a.SaveFile(f, false)
+	if f.Conflict && !f.Dirty { // nothing of ours to keep: take what the server has
+		f.Conflict = false
+		a.SyncFiles()
+	}
 }
 
 // SaveFile writes an open file; overwrite replaces what someone else saved meanwhile.
@@ -365,13 +378,14 @@ func (a *App) SyncFiles() {
 	for _, f := range a.Files {
 		fns = append(fns, func() {
 			in, err := a.API.File(f.Path)
+			ours := f.Dirty || f.editing
 			switch {
 			case err == nil && (in.Hash == f.Hash || f.saving):
-			case api.Is(err, http.StatusNotFound) && !f.Dirty:
+			case api.Is(err, http.StatusNotFound) && !ours:
 				a.dropFile(f)
 			case err != nil && !api.Is(err, http.StatusNotFound):
 				a.Report(err, "")
-			case f.Dirty:
+			case ours:
 				f.Conflict = true
 			default:
 				f.Text, f.Hash = in.Content, in.Hash

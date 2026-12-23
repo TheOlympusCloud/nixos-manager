@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -106,6 +107,111 @@ func TestOffline(t *testing.T) {
 			t.Fatalf("it did not come back:\n%s", c.Screen())
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// refresh has the console read everything again, as a poll does, while an action waits.
+func refresh(c *tuitest.Console) {
+	done := make(chan struct{})
+	c.With(func(a *app.App) { a.Go(func() { a.Refresh(); close(done) }) })
+	<-done
+}
+
+// The console goes on reading the server while the editor is open: what someone
+// else does to the file then is not what the edit was made from.
+func TestARefreshWhileTheEditorIsOpen(t *testing.T) {
+	t.Parallel()
+	const file = "modules/common.nix"
+	const theirs, mine = "{ } # theirs\n", "{ } # mine\n"
+	open := func(t *testing.T, meanwhile func(c *tuitest.Console, hash string) error, edit func(text string) string) (*tuitest.Console, *app.File) {
+		c := tuitest.New(t)
+		c.Editor = func(_, text string) string {
+			_, hash, err := c.Svc.Repo.Read(file)
+			if err == nil {
+				err = meanwhile(c, hash)
+			}
+			if err != nil {
+				t.Error(err)
+			}
+			refresh(c)
+			return edit(text)
+		}
+		c.Do(func(a *app.App) { a.EditFile(file) })
+		return c, c.App.OpenedFile(file)
+	}
+	write := func(c *tuitest.Console, hash string) error {
+		_, err := c.Svc.Repo.Write(file, theirs, hash)
+		return err
+	}
+	remove := func(c *tuitest.Console, _ string) error { return c.Svc.Delete(file) }
+	change := func(string) string { return mine }
+	leave := func(text string) string { return text }
+
+	t.Run("changed, edited", func(t *testing.T) {
+		t.Parallel()
+		c, f := open(t, write, change)
+		if f == nil || !f.Conflict || !f.Dirty || f.Text != mine {
+			t.Fatalf("the file is %+v", f)
+		}
+		if got := c.File(file); got != theirs {
+			t.Errorf("their edit became %q", got)
+		}
+		c.Has(file+" changed on disk", "● unsaved")
+	})
+	t.Run("deleted, edited", func(t *testing.T) {
+		t.Parallel()
+		c, f := open(t, remove, change)
+		if f == nil || !f.Conflict || !f.Dirty || f.Text != mine {
+			t.Fatalf("the file is %+v", f)
+		}
+		if _, _, err := c.Svc.Read(file); err == nil {
+			t.Error("the deleted file is back")
+		}
+		c.Do(func(a *app.App) { a.SaveFile(f, true) })
+		if got := c.File(file); got != mine {
+			t.Errorf("overwritten, the file is %q", got)
+		}
+	})
+	t.Run("changed, left as it was", func(t *testing.T) {
+		t.Parallel()
+		c, f := open(t, write, leave)
+		if f == nil || f.Conflict || f.Dirty || f.Text != theirs {
+			t.Fatalf("the file is %+v", f)
+		}
+		if got := c.File(file); got != theirs {
+			t.Errorf("their edit became %q", got)
+		}
+	})
+	t.Run("deleted, left as it was", func(t *testing.T) {
+		t.Parallel()
+		if _, f := open(t, remove, leave); f != nil {
+			t.Fatalf("the deleted file is still open: %+v", f)
+		}
+	})
+}
+
+// An editor that ends with an error leaves what it saved before that.
+func TestAnEditorThatFails(t *testing.T) {
+	t.Parallel()
+	c := tuitest.New(t)
+	const file = "modules/common.nix"
+	before := c.File(file)
+	c.Fails = errors.New("exit status 1")
+	c.Editor = func(_, text string) string { return text }
+	c.Go("code/" + file)
+	c.Press("e")
+	c.Has("Editing "+file+" failed", "exit status 1")
+	c.Lacks("● unsaved", "is kept")
+
+	c.Editor = func(_, text string) string { return text + "# mine\n" }
+	c.Press("e")
+	c.Has("is kept, but not saved.", "● unsaved")
+	if got := c.File(file); got != before {
+		t.Errorf("saved all the same: %q", got)
+	}
+	c.Press("ctrl+s")
+	if got := c.File(file); got != before+"# mine\n" {
+		t.Errorf("the file is %q", got)
 	}
 }
 

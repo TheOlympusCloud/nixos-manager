@@ -48,6 +48,7 @@ type Console struct {
 	URL    string
 	State  string // where the session and choices are kept
 	Editor func(name, text string) string
+	Fails  error // how the editor ends
 
 	mu    sync.Mutex
 	calls []string // the requests the server got
@@ -89,7 +90,10 @@ func NewSized(t *testing.T, w, h int) *Console {
 		if err != nil || c.Editor == nil {
 			return err
 		}
-		return os.WriteFile(file, []byte(c.Editor(filepath.Base(file), string(b))), 0o600)
+		if err := os.WriteFile(file, []byte(c.Editor(filepath.Base(file), string(b))), 0o600); err != nil {
+			return err
+		}
+		return c.Fails
 	})
 	t.Cleanup(a.Close)
 	c.Settle()

@@ -4,6 +4,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -462,8 +463,9 @@ func (a *App) OpenURL(address string) {
 	a.Alert(Spec{Title: "Open it in a browser", Pre: u.String()})
 }
 
-// Edit opens text in the user's own editor and returns it as saved. name is
-// the file's path in the repository, for the editor's title and highlighting.
+// Edit opens text in the user's own editor and returns it as saved, also what
+// was saved before the editor failed. name is the file's path in the
+// repository, for the editor's title and highlighting.
 func (a *App) Edit(name, text string) (string, error) {
 	editor := os.Getenv("VISUAL")
 	if editor == "" {
@@ -478,24 +480,27 @@ func (a *App) Edit(name, text string) (string, error) {
 		}
 	}
 	if editor == "" {
-		return "", fmt.Errorf("there is no editor here: set EDITOR to the one you use")
+		return text, fmt.Errorf("there is no editor here: set EDITOR to the one you use")
 	}
 	dir, err := os.MkdirTemp("", "nixos-manager-") // 0700: only this user
 	if err != nil {
-		return "", err
+		return text, err
 	}
 	defer os.RemoveAll(dir)
 	file := filepath.Join(dir, filepath.Base(filepath.Clean("/"+name)))
 	if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
-		return "", err
+		return text, err
 	}
 	// EDITOR may hold arguments ("code --wait"): the shell splits it, as git does.
 	cmd := exec.Command("sh", "-c", editor+` "$@"`, editor, file)
 	a.Wait(func() { err = a.exec(cmd) })
 	if err != nil {
-		return "", fmt.Errorf("the editor failed (%s): %w", editor, err)
+		err = fmt.Errorf("the editor failed (%s): %w", editor, err)
 	}
-	b, err := os.ReadFile(file)
+	b, readErr := os.ReadFile(file)
+	if readErr != nil {
+		return text, cmp.Or(err, readErr)
+	}
 	return string(b), err
 }
 

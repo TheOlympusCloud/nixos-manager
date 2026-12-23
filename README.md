@@ -1042,9 +1042,11 @@ nix run github:TheOlympusCloud/nixos-manager#tui -- http://nixos-manager.home.la
   Ctrl+K is the command palette, `?` lists the rest, and `q` quits. The mouse
   works as well.
 - **Code**: files open in your editor (`$VISUAL`, then `$EDITOR`) and are saved
-  on the server when it closes. If someone saved the same file meanwhile it says
-  so, and offers to reload or to overwrite. Completion and diagnostics are your
-  editor's: the server's `nixd` serves only the web page.
+  on the server when it closes. A graphical editor needs the option that makes
+  it wait for that, such as `EDITOR="code --wait"`. If someone saved the same
+  file meanwhile it says so, and offers to reload or to overwrite. Completion
+  and diagnostics are your editor's: the server's `nixd` serves only the web
+  page.
 - **Links** to Forgejo and compare pages open in the browser on a desktop, and
   are shown to copy where there is none (over SSH).
 - It is drawn for 100×30 characters or more, in the terminal's true or 256
