@@ -8,6 +8,7 @@ import (
 
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/api"
 	"github.com/TheOlympusCloud/nixos-manager/internal/tui/app"
+	"github.com/TheOlympusCloud/nixos-manager/internal/tui/views/fleet"
 )
 
 // New is a console of the nixos-manager at an address; state is the folder that
@@ -18,7 +19,9 @@ func New(address, state string) (*app.App, error) {
 		return nil, err
 	}
 	a := app.New(c, state)
-	a.Views = map[string]func(*app.App) app.View{}
+	a.Views = map[string]func(*app.App) app.View{
+		"fleet": fleet.Fleet,
+	}
 	return a, nil
 }
 
