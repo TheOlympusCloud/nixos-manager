@@ -20,6 +20,7 @@ type Dialog struct {
 	// Leave is asked before Esc closes it; false keeps it open.
 	Leave func() bool
 
+	above  bool // the login too, which covers every other dialog
 	layer  ui.Layer
 	x, y   int
 	closed chan struct{}
@@ -39,6 +40,16 @@ func (a *App) Show(d *Dialog) {
 			a.busy.Add(1)
 		}
 	})
+}
+
+// dialog is the one that can be used now, if any.
+func (a *App) dialog() *Dialog {
+	for _, d := range slices.Backward(a.dialogs) {
+		if d.above || !a.NeedLogin {
+			return d
+		}
+	}
+	return nil
 }
 
 // Close closes the dialog, and those opened over it.
@@ -78,11 +89,12 @@ type Spec struct {
 	Danger  bool
 	Wide    bool
 	Body    func(d *ui.Doc) // under the message
+	above   bool            // the login too
 }
 
 func (a *App) ask(s Spec, cancel string, field *ui.Input, label string) bool {
 	yes := false
-	dlg := &Dialog{Title: s.Title}
+	dlg := &Dialog{Title: s.Title, above: s.above}
 	if s.Danger {
 		dlg.Tone = ui.Err
 	}

@@ -218,7 +218,7 @@ func (a *App) leave() {
 	a.leaving = true
 	defer func() { a.leaving = false }()
 	if dirty := a.DirtyFiles(); len(dirty) == 0 || a.Confirm(Spec{
-		Title: "Quit", Message: "Discard unsaved changes in " + strings.Join(dirty, ", ") + "?", OK: "Discard and quit", Danger: true,
+		Title: "Quit", Message: "Discard unsaved changes in " + strings.Join(dirty, ", ") + "?", OK: "Discard and quit", Danger: true, above: true,
 	}) {
 		a.Quit()
 	}
@@ -692,13 +692,13 @@ func (a *App) key(key, text string) bool {
 }
 
 func (a *App) escape() {
+	d := a.dialog()
 	switch {
 	case a.toasts.active:
 		a.toasts.active = false
-	case a.NeedLogin: // what is under the login stays as it is
-	case len(a.dialogs) > 0:
-		d := a.dialogs[len(a.dialogs)-1]
+	case d != nil:
 		d.dismiss()
+	case a.NeedLogin: // what is under the login stays as it is
 	case a.layer.Escape() != nil: // a view closes something of its own
 		a.Go(a.layer.Escape())
 	case a.layer.Typing():
@@ -722,13 +722,14 @@ func (a *App) GoTo(name string) { a.layer.Next(name) }
 
 // top is the layer that has the keyboard.
 func (a *App) top() *ui.Layer {
+	d := a.dialog()
 	switch {
+	case a.toasts.active && len(a.toasts.list) > 0 && !a.NeedLogin:
+		return a.toasts.layer
+	case d != nil:
+		return &d.layer
 	case a.NeedLogin:
 		return &a.login.layer
-	case a.toasts.active && len(a.toasts.list) > 0:
-		return a.toasts.layer
-	case len(a.dialogs) > 0:
-		return &a.dialogs[len(a.dialogs)-1].layer
 	}
 	return a.layer
 }
@@ -739,8 +740,7 @@ func (a *App) click(x, y int) {
 		return
 	}
 	l := a.top()
-	if len(a.dialogs) > 0 && !a.NeedLogin {
-		d := a.dialogs[len(a.dialogs)-1]
+	if d := a.dialog(); d != nil {
 		x, y = x-d.x, y-d.y
 	} else if a.NeedLogin {
 		x, y = x-a.login.x, y-a.login.y
@@ -751,10 +751,9 @@ func (a *App) click(x, y int) {
 }
 
 func (a *App) wheel(x, y, by, across int) {
-	if len(a.dialogs) > 0 {
-		d := a.dialogs[len(a.dialogs)-1]
+	if d := a.dialog(); d != nil {
 		d.layer.Wheel(x-d.x, y-d.y, by, across)
-		return
+	} else if !a.NeedLogin {
+		a.layer.Wheel(x, y, by, across)
 	}
-	a.layer.Wheel(x, y, by, across)
 }

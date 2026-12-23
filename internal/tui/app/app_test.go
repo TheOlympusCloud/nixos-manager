@@ -234,6 +234,48 @@ func TestAReadThatEndsAfterASave(t *testing.T) {
 	}
 }
 
+// The session ends while a file is in the editor: the edit stays, and no way
+// out of the login drops it without asking.
+func TestTheSessionEndsDuringAnEdit(t *testing.T) {
+	t.Parallel()
+	const file, mine = "modules/common.nix", "{ } # mine\n"
+	const question = "Discard unsaved changes in " + file + "?"
+	for name, quit := range map[string]func(c *tuitest.Console){
+		"Quit":   func(c *tuitest.Console) { c.Tap(" Quit ") },
+		"Ctrl+C": func(c *tuitest.Console) { c.Press("ctrl+c") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := tuitest.New(t)
+			c.Go("code/" + file)
+			c.Editor = func(string, string) string {
+				c.Meanwhile(func(a *app.App) { a.API.Logout() })
+				return mine
+			}
+			c.Press("e")
+			c.Has("Password ›", "Not saved yet: "+file)
+			for _, no := range []string{"enter", "esc"} { // Cancel has the focus
+				quit(c)
+				c.Has(question)
+				c.Press(no)
+				c.Lacks(question)
+				c.Has("Password ›")
+			}
+			if name == "Quit" { // which has the focus now
+				c.Press("shift+tab")
+			}
+			c.Type(tuitest.Password)
+			c.Press("enter")
+			c.Lacks("Password ›")
+			c.Has("● unsaved")
+			c.Press("ctrl+s")
+			if got := c.File(file); got != mine {
+				t.Errorf("the file is %q", got)
+			}
+		})
+	}
+}
+
 // An editor that ends with an error leaves what it saved before that.
 func TestAnEditorThatFails(t *testing.T) {
 	t.Parallel()

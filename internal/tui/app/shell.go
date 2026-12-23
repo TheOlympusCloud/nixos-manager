@@ -78,16 +78,22 @@ func (a *App) draw(w, h int) []ui.Line {
 	default:
 		lines = a.shell(w, h)
 	}
-	for _, d := range a.dialogs {
-		ui.Dim(lines)
-		d.draw(a, lines, w, h)
+	dialogs := func(aboveLogin bool) {
+		for _, d := range a.dialogs {
+			if (d.above && a.NeedLogin) == aboveLogin {
+				ui.Dim(lines)
+				d.draw(a, lines, w, h)
+			}
+		}
 	}
+	dialogs(false)
 	if a.NeedLogin {
 		if a.Info != nil {
 			ui.Dim(lines)
 		}
 		a.login.draw(a, lines, w, h)
 	}
+	dialogs(true)
 	a.toasts.draw(a, lines, w, h)
 	a.closeLogs()
 	return lines
@@ -632,12 +638,16 @@ func (l *login) draw(a *App, base []ui.Line, w, h int) {
 		if l.err != "" {
 			d.Note(ui.Err, ui.Paint(ui.Red, l.err))
 		}
+		if dirty := a.DirtyFiles(); len(dirty) > 0 {
+			d.Gap()
+			d.Note(ui.Warn, "Not saved yet: "+logic.List(dirty)+". Log in to save.")
+		}
 		d.Gap()
 		label := "Log in"
 		if l.busy {
 			label = "Logging in…"
 		}
-		d.Flow(ui.ButtonAs(ui.Primary, label, submit).Off(l.busy || l.password.Text() == ""), ui.Button("Quit", a.Quit))
+		d.Flow(ui.ButtonAs(ui.Primary, label, submit).Off(l.busy || l.password.Text() == ""), ui.Button("Quit", a.leave))
 	})
 	box := ui.Box(ui.Frame{Kind: ui.Double, Title: "❄ nixos-manager"}, width, rows)
 	x, y := (w-width)/2, max(0, (h-len(box))/3)
