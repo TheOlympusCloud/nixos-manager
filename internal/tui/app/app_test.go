@@ -296,6 +296,16 @@ func TestPaletteNames(t *testing.T) {
 	}
 }
 
+// A name in the window's title cannot end the title and go on as a command.
+func TestWindowTitle(t *testing.T) {
+	t.Parallel()
+	c := tuitest.New(t)
+	c.Go(app.MachineLink("pi\x1b]52;c;aGk=\a\u009c"))
+	if got := c.App.View().WindowTitle; got != "nixos-manager · Machines › pi" {
+		t.Errorf("the title is %q", got)
+	}
+}
+
 // An editor that ends with an error leaves what it saved before that.
 func TestAnEditorThatFails(t *testing.T) {
 	t.Parallel()

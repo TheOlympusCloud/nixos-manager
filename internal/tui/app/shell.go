@@ -52,7 +52,7 @@ func (a *App) windowTitle() string {
 	if a.NeedLogin || a.Info == nil {
 		return "nixos-manager"
 	}
-	return "nixos-manager · " + a.where()
+	return ui.Clean("nixos-manager · " + a.where())
 }
 
 // where is the title of what is on screen: Machines › workstation.
