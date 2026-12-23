@@ -471,7 +471,7 @@ func (v *tab) addSecret(d *ui.Doc, t theirs, names, taken []string) {
 				}
 			}))
 		}})
-	problem(d, why)
+	d.Problem(why)
 }
 
 func (v *tab) unlink(t theirs, l link) {

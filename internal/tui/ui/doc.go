@@ -94,6 +94,13 @@ func (d *Doc) Hang(mark any, parts ...any) {
 // Note is a paragraph with a tone's glyph in front.
 func (d *Doc) Note(t Tone, parts ...any) { d.Hang(t.Mark(), parts...) }
 
+// Problem says what is wrong with a field, unless nothing is.
+func (d *Doc) Problem(text string) {
+	if text != "" {
+		d.Note(Err, Paint(Red, text))
+	}
+}
+
 // Gap adds an empty row, unless there is one already.
 func (d *Doc) Gap() {
 	if n := len(d.lines); n > 0 && len(d.lines[n-1]) > 0 {

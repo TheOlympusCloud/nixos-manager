@@ -189,12 +189,6 @@ func (c *customise) field(in *ui.Input, name, hint string) func(*ui.Doc) {
 	}
 }
 
-func problem(d *ui.Doc, text string) {
-	if text != "" {
-		d.Note(ui.Err, ui.Paint(ui.Red, text))
-	}
-}
-
 func (c *customise) draw(d *ui.Doc) {
 	if h := c.Host(c.host.Name); h != nil { // evaluated again meanwhile
 		c.host = *h
@@ -215,7 +209,7 @@ func (c *customise) draw(d *ui.Doc) {
 	fixed := c.given || current != nil
 	in := ui.Field{In: c.attr, Name: "attr", W: min(40, d.W), Off: fixed, Enter: c.save}.Ctl()
 	d.Ask("Attribute in nixpkgs", in.Auto())
-	problem(d, f.attr)
+	d.Problem(f.attr)
 
 	c.nixpkgs(d, f, fixed)
 
@@ -224,10 +218,10 @@ func (c *customise) draw(d *ui.Doc) {
 	}
 	d.Section("Arguments", ui.Muted(".override"))
 	text(c.args, "args", "withVimKeys = true, one to a line")
-	problem(d, f.args)
+	d.Problem(f.args)
 	d.Section("Attributes", ui.Muted(".overrideAttrs"))
 	text(c.attrs, "attrs", `configureFlags = ["--enable-x"], one to a line`)
-	problem(d, f.attrs)
+	d.Problem(f.attrs)
 
 	c.source(d)
 	c.patchList(d)
@@ -310,7 +304,7 @@ func (c *customise) nixpkgs(d *ui.Doc, f form, first bool) {
 			cols = append(cols, ui.Col{Share: 1, Draw: c.field(c.branch, "Branch of NixOS/nixpkgs", "nixos-unstable")})
 		}
 		d.Columns(50, cols...)
-		problem(d, f.from)
+		d.Problem(f.from)
 	}
 	if unlocked {
 		d.Note(ui.Warn, ui.Code(from), ui.Paint(ui.Yellow, " is not in flake.lock yet: add this line to the inputs in flake.nix, then Lock. Until then, the check fails where "+attr+" comes from it."))

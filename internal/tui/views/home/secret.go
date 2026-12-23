@@ -80,7 +80,7 @@ func (v *tab) newSecret(host string) (saved string) {
 	dlg.Draw = func(d *ui.Doc) {
 		why := logic.SecretNameProblem(name.Trim())
 		d.Ask("Name of the new secret", ui.Field{In: name, Name: "name", W: d.W, Hint: "music-password", Enter: save}.Ctl().Auto())
-		problem(d, why)
+		d.Problem(why)
 		d.Gap()
 		d.Ask("Its value", ui.Field{In: value, Name: "value", W: d.W, Enter: save}.Ctl())
 		d.Gap()

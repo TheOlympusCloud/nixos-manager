@@ -57,7 +57,7 @@ func (v *installCard) Draw(d *ui.Doc) {
 	prose(d, ui.Muted(v.host+" has a disk layout,"), ui.Link("disk-config.nix:", func() { v.Open(app.CodeLink(dir + "/disk-config.nix")) }), ui.Muted("nixos-anywhere erases"), disk,
 		ui.Muted("partitions it and installs "+v.host+" on it. This console never starts an install: you run it."))
 	for _, e := range st.Errors {
-		problem(d, e)
+		d.Problem(e)
 	}
 	secretsOn := st.Secrets != nil && len(st.Secrets.Missing) == 0
 	step(d, 1, func(d *ui.Doc) {

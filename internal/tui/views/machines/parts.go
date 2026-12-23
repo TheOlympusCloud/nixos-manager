@@ -65,8 +65,5 @@ func prose(d *ui.Doc, parts ...any) {
 	d.Flow(words...)
 }
 
-// problem says what is wrong with a field.
-func problem(d *ui.Doc, text string) { d.Note(ui.Err, ui.Paint(ui.Red, text)) }
-
 // warn is a remark that does not stop anything.
 func warn(d *ui.Doc, text string) { d.Note(ui.Warn, ui.Paint(ui.Yellow, text)) }

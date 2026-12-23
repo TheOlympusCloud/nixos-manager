@@ -14,7 +14,7 @@ func (w *wizard) nameStep(d *ui.Doc) {
 	d.Big(name)
 	d.Flow(ui.Paint(ui.Accent, "λ ›"), ui.Field{In: &w.name, Name: "name", W: min(64, d.W-4), Hint: "nas", Enter: w.next}.Ctl())
 	if p := w.nameProblem(); p != "" {
-		problem(d, p)
+		d.Problem(p)
 	} else {
 		if name == "" {
 			name = "name"
@@ -50,9 +50,7 @@ func (w *wizard) roleStep(d *ui.Doc) {
 		chips = append(chips, ui.Link("Back to the preset", func() { w.packages = nil }))
 	}
 	d.Flow(chips...)
-	if p := packageProblem(w.pkg.Trim()); p != "" {
-		problem(d, p)
-	}
+	d.Problem(packageProblem(w.pkg.Trim()))
 	d.Gap()
 	d.Text(ui.Muted("All of it lands in "), ui.Code("managed.json"), ui.Muted(", so you can change any of it here later."))
 }
@@ -62,7 +60,7 @@ func (w *wizard) userStep(d *ui.Doc) {
 	label(d, "First user", ui.Faint(" (optional)"))
 	d.Flow(ui.Field{In: &w.user, Name: "user", W: min(40, d.W), Hint: "alice", Enter: w.next}.Ctl())
 	if p := w.userProblem(); p != "" {
-		problem(d, p)
+		d.Problem(p)
 	} else {
 		d.Text(ui.Muted("No role creates a user. Leave it empty when users come from hand-written Nix, or add them in Users later. Its password is set on the machine ("), ui.Code("passwd"), ui.Muted(", or when the installer ISO offers to)."))
 	}
@@ -75,7 +73,7 @@ func (w *wizard) userStep(d *ui.Doc) {
 	keys, bad := w.userKeys()
 	switch {
 	case bad != "":
-		problem(d, bad)
+		d.Problem(bad)
 	case len(keys) > 0:
 		d.Text(ui.Muted(logic.Plural(len(keys), "key")))
 	case name != "" && w.role == "server":
@@ -129,7 +127,7 @@ func (w *wizard) platformStep(d *ui.Doc) {
 	// Over the field: under it, it would be out of sight while one types there.
 	switch bad, note := logic.HardwareCheck(w.hardware.Text()); {
 	case bad != "":
-		problem(d, bad)
+		d.Problem(bad)
 	case note != "":
 		warn(d, note)
 	case w.hardware.Trim() == "":
@@ -162,7 +160,7 @@ func (w *wizard) diskLayout(d *ui.Doc) {
 	label(d, "Disk to erase")
 	d.Flow(ui.Field{In: &w.device, Name: "device", W: min(60, d.W), Hint: "/dev/nvme0n1", Enter: w.next}.Ctl())
 	if p := logic.DeviceProblem(w.device.Trim()); p != "" {
-		problem(d, p)
+		d.Problem(p)
 		return
 	}
 	vm := ui.L()
@@ -191,7 +189,7 @@ func (w *wizard) bootLoader(d *ui.Doc) {
 	label(d, "Disk GRUB is on")
 	d.Flow(ui.Field{In: &w.grubDevice, Name: "grub", W: min(60, d.W), Hint: "/dev/sda", Enter: w.next}.Ctl())
 	if p := logic.DeviceProblem(w.grubDevice.Trim()); p != "" {
-		problem(d, p)
+		d.Problem(p)
 	} else {
 		d.Text(ui.Muted("The installer's "), ui.Code("boot.loader.grub.device"), ui.Muted(": a whole disk such as "), ui.Code("/dev/sda"), ui.Muted(", not a partition."))
 	}

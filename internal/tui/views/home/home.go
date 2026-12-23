@@ -49,12 +49,6 @@ func prose(d *ui.Doc, parts ...any) {
 	d.Flow(items...)
 }
 
-func problem(d *ui.Doc, text string) {
-	if text != "" {
-		d.Note(ui.Err, ui.Paint(ui.Red, text))
-	}
-}
-
 // ---- packages ----
 
 // packages lists a home's packages; act is what can be done to one, or nil.
@@ -218,7 +212,7 @@ func (b *base) addFile(d *ui.Doc, taken []string, create func(f string) bool) {
 	d.Ask("New file, relative to ~",
 		ui.Field{In: b.newFile, Name: "new-file", W: min(44, d.W), Hint: ".config/starship.toml", Enter: add}.Ctl(),
 		ui.Button("Create and edit", add).Name("create-file").Off(b.newFile.Trim() == "" || why != ""))
-	problem(d, why)
+	d.Problem(why)
 }
 
 // ---- forms ----

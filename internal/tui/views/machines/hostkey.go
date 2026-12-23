@@ -110,9 +110,7 @@ func (k *keyStep) draw(d *ui.Doc, secrets *core.SecretsStatus, set func(core.Sec
 		ui.Field{In: &k.address, Name: "address", W: min(40, d.W), Hint: "192.168.1.50", Enter: k.fetch, Change: func() { k.key, k.err = nil, "" }, Explain: "Address of " + k.host}.Ctl(),
 		ui.Button(label, k.fetch).Name("fetch").Off(!ready || k.busy != ""),
 	)
-	if p := logic.AddressProblem(k.address.Trim()); p != "" {
-		problem(d, p)
-	}
+	d.Problem(logic.AddressProblem(k.address.Trim()))
 	if k.key != nil {
 		d.Text(ui.Strong(k.key.Fingerprint))
 		d.Text(ui.Muted("Compare it with "), ui.Code("ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"), ui.Muted(" on the machine."))
@@ -120,9 +118,7 @@ func (k *keyStep) draw(d *ui.Doc, secrets *core.SecretsStatus, set func(core.Sec
 			k.secrets(d, *secrets, set)
 		}
 	}
-	if k.err != "" {
-		problem(d, k.err)
-	}
+	d.Problem(k.err)
 }
 
 // secrets is what the key means for the machine's secrets.

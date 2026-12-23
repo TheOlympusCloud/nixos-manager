@@ -2,7 +2,6 @@ package app
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -263,14 +262,6 @@ func (a *App) pend(hosts ...string) {
 	}
 }
 
-// short is up to three names, or two and how many more.
-func short(xs []string) string {
-	if len(xs) <= 3 {
-		return strings.Join(xs, ", ")
-	}
-	return fmt.Sprintf("%s and %d more", strings.Join(xs[:2], ", "), len(xs)-2)
-}
-
 // ---- packages ----
 
 // where a package edit lands: the machine, or a home-manager user on it.
@@ -288,7 +279,7 @@ func (a *App) EditPackages(host string, e core.PackageEdit, done string, undo *D
 
 // AddPackages installs packages, by attribute, on a machine or in a user's home.
 func (a *App) AddPackages(host, user string, attrs []string) bool {
-	done := "Added " + short(attrs) + " to " + where(host, user)
+	done := "Added " + logic.List(attrs) + " to " + where(host, user)
 	// Adding a removed name clears its removal, so its other copies come back.
 	var removed, back []string
 	if m := a.Managed[host]; m != nil {
@@ -306,26 +297,26 @@ func (a *App) AddPackages(host, user string, attrs []string) bool {
 	case 1:
 		done += ". " + back[0] + " is no longer removed by name, so what else adds it comes back too"
 	default:
-		done += ". " + short(back) + " are no longer removed by name, so what else adds them comes back too"
+		done += ". " + logic.List(back) + " are no longer removed by name, so what else adds them comes back too"
 	}
 	return a.EditPackages(host, core.PackageEdit{User: user, Add: attrs}, done, nil)
 }
 
 // RemovePackages takes attributes out of managed.json's list.
 func (a *App) RemovePackages(host, user string, attrs []string) bool {
-	return a.EditPackages(host, core.PackageEdit{User: user, Remove: attrs}, "Removed "+short(attrs)+" from "+where(host, user),
+	return a.EditPackages(host, core.PackageEdit{User: user, Remove: attrs}, "Removed "+logic.List(attrs)+" from "+where(host, user),
 		&Do{"Undo", func() { a.AddPackages(host, user, attrs) }})
 }
 
 // ExcludePackages takes packages, by name, out wherever they are added.
 func (a *App) ExcludePackages(host, user string, names []string) bool {
-	return a.EditPackages(host, core.PackageEdit{User: user, Exclude: names}, "Removed "+short(names)+" from "+where(host, user),
+	return a.EditPackages(host, core.PackageEdit{User: user, Exclude: names}, "Removed "+logic.List(names)+" from "+where(host, user),
 		&Do{"Undo", func() { a.RestorePackages(host, user, names) }})
 }
 
 // RestorePackages gives back packages taken out by name.
 func (a *App) RestorePackages(host, user string, names []string) bool {
-	return a.EditPackages(host, core.PackageEdit{User: user, Restore: names}, "Put "+short(names)+" back on "+where(host, user), nil)
+	return a.EditPackages(host, core.PackageEdit{User: user, Restore: names}, "Put "+logic.List(names)+" back on "+where(host, user), nil)
 }
 
 // ManagedAttr is the managed.json attribute that installs a package the model
@@ -829,7 +820,7 @@ func (a *App) DeleteModule(name string) bool {
 	if len(on) == 1 {
 		now = " (" + on[0] + " has it on now)"
 	} else if len(on) > 1 {
-		now = " (" + short(on) + " have it on now)"
+		now = " (" + logic.List(on) + " have it on now)"
 	}
 	if !a.Confirm(Spec{
 		Title: "Delete the module " + name + "?", OK: "Delete it", Danger: true,
@@ -846,7 +837,7 @@ func (a *App) DeleteModule(name string) bool {
 	a.pend(on...)
 	done := "Deleted the module " + name
 	if len(r.Machines) > 0 {
-		done += ", and its settings in " + short(r.Machines)
+		done += ", and its settings in " + logic.List(r.Machines)
 	}
 	a.Toast(Toast{Kind: ToastOK, Text: done, Actions: a.ViewChanges()})
 	a.All(a.LoadModules, a.RefreshStatus)

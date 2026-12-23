@@ -129,9 +129,7 @@ func (v *installer) draw(d *ui.Doc) {
 	prose(d, ui.Muted("It installs the machine as it is pushed: commit and push a new one in"), ui.Link("Changes", func() { v.Open("changes") }),
 		ui.Muted("before you build its ISO. A build runs apart from the checks; the last 3 ISOs are kept."))
 	for _, e := range []string{v.err, message(v.isos.Err)} {
-		if e != "" {
-			problem(d, e)
-		}
+		d.Problem(e)
 	}
 	v.list(d)
 	if iso := v.shown(); iso != nil {

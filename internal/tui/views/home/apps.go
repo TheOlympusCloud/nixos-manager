@@ -371,7 +371,7 @@ func (v *tab) addKey(d *ui.Doc, t theirs, st *apps, p, format string) {
 				}
 			}))
 		}}, value)
-	problem(d, why)
+	d.Problem(why)
 }
 
 // writing asks how a settings file is written: the one at path, or a new one,
@@ -415,7 +415,7 @@ func (v *tab) writing(t theirs, path string, c core.HomeConfig, isNew bool, note
 				send.Auto()
 			}
 			d.Ask("App settings file, relative to ~", at)
-			problem(d, why)
+			d.Problem(why)
 			if note != "" {
 				d.Text(ui.Muted(note))
 			}
@@ -543,7 +543,7 @@ func (v *tab) entry(t theirs, was *core.KeyringEntry, from core.KeyringEntry) {
 		d.Gap()
 		d.Ask("Secret", v.secret(t.Host, "secret", secret, "Secret the entry stores", func(s string) { secret = s }))
 		d.Gap()
-		problem(d, why())
+		d.Problem(why())
 		d.Gap()
 		d.Flow(ui.ButtonAs(ui.Primary, ok, save).Name("save").Off(label.Trim() == "" || why() != ""), ui.Button("Cancel", dlg.Close))
 	}
