@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -273,6 +274,25 @@ func TestTheSessionEndsDuringAnEdit(t *testing.T) {
 				t.Errorf("the file is %q", got)
 			}
 		})
+	}
+}
+
+// What the palette opens is what was picked, whatever its name has in it.
+func TestPaletteNames(t *testing.T) {
+	t.Parallel()
+	c := tuitest.New(t)
+	c.With(func(a *app.App) {
+		h := &a.Model.Hosts[slices.IndexFunc(a.Model.Hosts, func(h core.Host) bool { return h.Name == a.Healthy()[0].Name })]
+		h.Packages = append(h.Packages, core.Package{Name: "gtk+3"})
+		h.Features = append(h.Features, core.Feature{Group: "programs", Name: "a&b"})
+	})
+	for name, view := range map[string]string{"gtk+3": "packages", "a&b": "services"} {
+		c.Press("ctrl+k")
+		c.Type(name)
+		c.Press("enter")
+		if r := c.App.Route; r.View != view || r.Query.Get("q") != name {
+			t.Errorf("%s opened %s", name, r)
+		}
 	}
 }
 

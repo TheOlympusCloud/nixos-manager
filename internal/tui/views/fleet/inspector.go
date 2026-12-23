@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -146,7 +147,7 @@ func (v *fleet) ofFeature(d *ui.Doc, n *logic.GNode) {
 	}
 	if first != "" {
 		d.Gap()
-		d.Flow(ui.Button("Configure options", func() { v.Open(app.Link("options", first) + "?q=" + n.Group + "." + n.Name + ".") }))
+		d.Flow(ui.Button("Configure options", func() { v.Open(app.Link("options", first) + "?q=" + url.QueryEscape(n.Group+"."+n.Name+".")) }))
 	}
 }
 

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -776,7 +777,8 @@ func (a *App) OpenPalette() {
 				first = string(rs[:90])
 			}
 			add(command{logic.Candidate{ID: "o:" + o.Name, Group: "Options", Label: o.Name}, first, func() {
-				a.Open(Link("options", host) + "?" + "o=" + o.Name + "&q=" + o.Name)
+				name := url.QueryEscape(o.Name)
+				a.Open(Link("options", host) + "?o=" + name + "&q=" + name)
 			}})
 		}
 		order := []string{"Recent", "Actions", "Views", "Machines", "Packages", "Services and programs", "Options", "Files"}
@@ -927,11 +929,11 @@ func (a *App) commands() []command {
 		}
 	}
 	for _, name := range order {
-		add("Packages", "p:"+name, name, "on "+strings.Join(packages[name], ", "), "", func() { a.Open("packages?q=" + name) })
+		add("Packages", "p:"+name, name, "on "+strings.Join(packages[name], ", "), "", func() { a.Open("packages?q=" + url.QueryEscape(name)) })
 	}
 	for _, name := range names {
 		f := features[name]
-		add("Services and programs", "f:"+name, name, f.group+" · on "+strings.Join(f.hosts, ", "), f.words, func() { a.Open("services?q=" + name) })
+		add("Services and programs", "f:"+name, name, f.group+" · on "+strings.Join(f.hosts, ", "), f.words, func() { a.Open("services?q=" + url.QueryEscape(name)) })
 	}
 	for _, e := range a.Entries {
 		if !e.Dir {
